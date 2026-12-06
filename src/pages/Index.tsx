@@ -14,24 +14,23 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { ReceiptDetailView } from "@/components/ReceiptDetailView";
-import { MeterReadingsDialog, MeterReadingEntry } from "@/components/MeterReadingsDialog";
+import { EbRoundDialog } from "@/components/EbRoundDialog";
+import { MeterReadingDialog } from "@/components/MeterReadingDialog";
+import { EbCollectionDialog } from "@/components/EbCollectionDialog";
 import { FileText, ArrowLeft, Receipt, Gauge } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
-import { RECENT_RECEIPT_MONTHS, fetchRecentTenantReceipts, fetchRecentEbRecords, monthsAgoStart, updateReceipt, deleteReceipt, createReceipt, computeEbReconciliation, computeEbRunningBalance, meterReadingsFrom, EbMeterReading, EbReconciliationRound, EbRoundBill } from "@/lib/api";
+import { RECENT_RECEIPT_MONTHS, fetchRecentTenantReceipts, fetchRecentEbRecords, monthsAgoStart, updateReceipt, deleteReceipt, computeEbReconciliation, computeEbRunningBalance, meterReadingsFrom, ebRoundKeyFor, ebRoundFormData, saveEbRound, monthlyMeterLog, createEbCollection, EbCollection, EbMeterReading, EbReadingChange, EbBillChange, EbRoundBill } from "@/lib/api";
 import { format } from "date-fns";
 
 interface ReceiptRecord {
   id: string;
   receipt_date: string;
   tenant_name: string;
-  record_type: "receipt" | "eb_bill_paid" | "eb_bill_aggregate" | "eb_used_aggregate" | "eb_meter_reading";
+  record_type: "receipt" | "eb_bill_paid" | "eb_bill_aggregate" | "eb_used_aggregate" | "eb_meter_reading" | "eb_collection";
   eb_reading_last_month: number;
   eb_reading_this_month: number;
   eb_rate_per_unit: number;
@@ -46,6 +45,9 @@ interface ReceiptRecord {
   receipt_no?: string | null;
   created_at: string;
 }
+
+// The 3 fixed EB service connections for the house - not user-editable.
+const EB_CONSUMER_NUMBERS = ["09270003185", "092700031893", "09270003636"];
 
 const Index = () => {
   const [billData, setBillData] = useState<BillData | null>(null);
@@ -81,27 +83,16 @@ const Index = () => {
   const [ebLoaded, setEbLoaded] = useState(false);
   const [ebLoading, setEbLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState<"receipts" | "eb" | null>(null);
-  // The 3 fixed EB service connections for the house - not user-editable.
-  const EB_CONSUMER_NUMBERS = ["09270003185", "092700031893", "09270003636"];
 
-  const defaultEbServices = () =>
-    EB_CONSUMER_NUMBERS.map(consumerNumber => ({ consumerNumber, unitsConsumed: "", ebAmount: "", ebReading: "" }));
-
-  const [meterReadingsOpen, setMeterReadingsOpen] = useState(false);
   const [deleteMeterReading, setDeleteMeterReading] = useState<EbMeterReading | null>(null);
-
-  const [isSavingEbPayment, setIsSavingEbPayment] = useState(false);
-  const [ebPaymentModal, setEbPaymentModal] = useState<{
-    isOpen: boolean;
-    paymentDate: string;
-    unitsRecordedDate: string;
-    services: { consumerNumber: string; unitsConsumed: string; ebAmount: string; ebReading: string }[];
-  }>({
-    isOpen: false,
-    paymentDate: "",
-    unitsRecordedDate: "",
-    services: defaultEbServices(),
-  });
+  // The EB round (bill month, YYYY-MM) open in the EB Round form; null = closed.
+  const [ebRoundKey, setEbRoundKey] = useState<string | null>(null);
+  // Date the My Meter Reading form opens on; null = closed.
+  const [meterReadingDate, setMeterReadingDate] = useState<string | null>(null);
+  const [showAllMeterLog, setShowAllMeterLog] = useState(false);
+  // Round (bill month) the Extra EB Collection form is adding to; null = closed.
+  const [collectionRoundKey, setCollectionRoundKey] = useState<string | null>(null);
+  const [deleteCollection, setDeleteCollection] = useState<EbCollection | null>(null);
   const navigate = useNavigate();
 
   // A round covers its billing month plus the month before it. The oldest loaded month
@@ -121,8 +112,6 @@ const Index = () => {
     [ebReconciliation, selectedEbRoundKey]
   );
 
-  const paidNumbers = new Set(selectedEbRound?.bills.map((b) => b.consumerNumber));
-  const unpaidServices = EB_CONSUMER_NUMBERS.filter((n) => !paidNumbers.has(n));
   const extraBillNumbers = (selectedEbRound?.bills ?? [])
     .map((b) => b.consumerNumber)
     .filter((n): n is string => !!n && !EB_CONSUMER_NUMBERS.includes(n));
@@ -281,27 +270,8 @@ const Index = () => {
     }
   };
 
-  const handleEbPaymentClick = () => {
-    const today = new Date().toISOString().split('T')[0];
-    setEbPaymentModal({
-      isOpen: true,
-      paymentDate: today,
-      unitsRecordedDate: today,
-      services: defaultEbServices(),
-    });
-  };
-
-  // Opens the payment dialog for specific services of a reconciliation round.
-  const openEbPaymentFor = (round: EbReconciliationRound, consumerNumbers: string[]) => {
-    const today = new Date().toISOString().split("T")[0];
-    const billingDate = today.slice(0, 7) === round.periodKey ? today : `${round.periodKey}-01`;
-    setEbPaymentModal({
-      isOpen: true,
-      paymentDate: today,
-      unitsRecordedDate: billingDate,
-      services: defaultEbServices().filter((s) => consumerNumbers.includes(s.consumerNumber)),
-    });
-  };
+  // The round today belongs to: in a month without a bill, the round that ends next month.
+  const openCurrentEbRound = () => setEbRoundKey(ebRoundKeyFor(new Date().toISOString().split("T")[0]));
 
   const handleConfirmUnmark = async () => {
     if (!unmarkBill) return;
@@ -316,29 +286,74 @@ const Index = () => {
     }
   };
 
-  const handleSaveMeterReadings = async (date: string, entries: MeterReadingEntry[]) => {
+  const ebRoundMeters = useMemo(
+    () => (ebRoundKey ? ebRoundFormData(ebRecords, ebRoundKey, EB_CONSUMER_NUMBERS) : []),
+    [ebRecords, ebRoundKey]
+  );
+
+  const meterLog = useMemo(() => monthlyMeterLog(ebRecords, EB_CONSUMER_NUMBERS), [ebRecords]);
+
+  const handleSaveMeterReadings = async (changes: EbReadingChange[]) => {
     try {
-      for (const { consumerNumber, reading, previous } of entries) {
-        await createReceipt({
-          receipt_date: date,
-          tenant_name: `EB meter ${consumerNumber}`,
-          record_type: "eb_meter_reading",
-          eb_reading_last_month: previous?.reading ?? 0,
-          eb_reading_this_month: reading,
-          units_consumed: previous ? reading - previous.reading : 0,
-          eb_rate_per_unit: 0,
-          eb_charges: 0,
-          rent_amount: 0,
-          total_amount: 0,
-          received_date: null,
-          payment_mode: "meter_reading",
-          include_in_eb_used: false,
-          consumer_number: consumerNumber,
-        });
-      }
-      toast.success(`Saved ${entries.length} meter reading${entries.length !== 1 ? "s" : ""}`);
+      await saveEbRound(changes, []);
+      toast.success("Meter readings saved");
     } catch (error) {
-      toast.error("Failed to save meter readings");
+      toast.error("Failed to save meter readings - some may not have been saved, please check");
+      throw error;
+    } finally {
+      loadReceipts();
+    }
+  };
+
+  // Suggestions for the Extra EB Collection form.
+  const tenantNames = useMemo(
+    () => Array.from(new Set([...receipts, ...ebRecords].filter(r => r.record_type === "receipt").map(r => r.tenant_name))).sort(),
+    [receipts, ebRecords]
+  );
+  const paymentMethods = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          ebRecords
+            .filter(r => r.record_type === "receipt" || r.record_type === "eb_collection")
+            .map(r => r.payment_mode)
+            .filter((m): m is string => !!m)
+        )
+      ).sort(),
+    [ebRecords]
+  );
+
+  const handleSaveCollection = async (collection: Omit<EbCollection, "id">) => {
+    try {
+      await createEbCollection(collection);
+      toast.success(`Recorded ₹${collection.amount.toFixed(2)} from ${collection.tenantName}`);
+    } catch (error) {
+      toast.error("Failed to record the collection");
+      throw error;
+    } finally {
+      loadReceipts();
+    }
+  };
+
+  const handleConfirmDeleteCollection = async () => {
+    if (!deleteCollection) return;
+    try {
+      await deleteReceipt(deleteCollection.id);
+      toast.success("Collection removed");
+      loadReceipts();
+    } catch (error) {
+      toast.error("Failed to remove the collection");
+    } finally {
+      setDeleteCollection(null);
+    }
+  };
+
+  const handleSaveEbRound = async (bills: EbBillChange[]) => {
+    try {
+      const changed = await saveEbRound([], bills);
+      toast.success(changed > 0 ? "EB round saved" : "Nothing changed");
+    } catch (error) {
+      toast.error("Failed to save the EB round - some changes may not have been saved, please check");
       throw error;
     } finally {
       loadReceipts();
@@ -358,114 +373,6 @@ const Index = () => {
     }
   };
 
-  const handleEbServiceChange = (index: number, field: "unitsConsumed" | "ebAmount" | "ebReading", value: string) => {
-    setEbPaymentModal(prev => ({
-      ...prev,
-      services: prev.services.map((s, i) => (i === index ? { ...s, [field]: value } : s)),
-    }));
-  };
-
-  const handleEbPaymentConfirm = async () => {
-    if (isSavingEbPayment) return;
-    if (!ebPaymentModal.paymentDate || !ebPaymentModal.unitsRecordedDate) {
-      toast.error("Please select both payment date and units recorded date");
-      return;
-    }
-
-    // A service with both fields left blank had no bill this round - skip it.
-    const filledServices = ebPaymentModal.services.filter(s => s.unitsConsumed.trim() || s.ebAmount.trim());
-
-    if (filledServices.length === 0) {
-      toast.error("Please enter units consumed and EB amount for at least one service");
-      return;
-    }
-
-    for (const service of filledServices) {
-      const ebAmount = parseFloat(service.ebAmount);
-      const unitsConsumed = parseFloat(service.unitsConsumed);
-      if (isNaN(ebAmount) || isNaN(unitsConsumed) || ebAmount < 0 || unitsConsumed < 0) {
-        toast.error(`Please enter valid units consumed and EB amount for ${service.consumerNumber}`);
-        return;
-      }
-      if (service.ebReading.trim()) {
-        const ebReading = parseFloat(service.ebReading);
-        if (isNaN(ebReading) || ebReading <= unitsConsumed) {
-          toast.error(`EB's reading for ${service.consumerNumber} should be the meter reading on the bill, larger than the units`);
-          return;
-        }
-        const yours = meterReadings
-          .filter(m => m.consumerNumber === service.consumerNumber && m.date <= ebPaymentModal.unitsRecordedDate)
-          .pop();
-        if (yours && ebReading < yours.reading) {
-          toast.error(`EB's reading for ${service.consumerNumber} (${ebReading}) is lower than your reading of ${yours.reading} on ${format(new Date(yours.date), 'dd MMM')}`);
-          return;
-        }
-      }
-    }
-
-    // Guard against re-recording a bill that's already saved for the same month.
-    const recordedMonth = ebPaymentModal.unitsRecordedDate.slice(0, 7);
-    const alreadyRecorded = filledServices.find(service =>
-      ebRecords.some(r =>
-        r.record_type === "eb_bill_paid" &&
-        r.consumer_number === service.consumerNumber &&
-        r.receipt_date.slice(0, 7) === recordedMonth
-      )
-    );
-    if (alreadyRecorded) {
-      toast.error(`A payment for ${alreadyRecorded.consumerNumber} is already recorded for this month`);
-      return;
-    }
-
-    setIsSavingEbPayment(true);
-    try {
-      for (const service of filledServices) {
-        const ebAmount = parseFloat(service.ebAmount);
-        const unitsConsumed = parseFloat(service.unitsConsumed);
-        // With EB's reading: store it and the reading before it. Without: the old format (0 / units).
-        const ebReading = service.ebReading.trim() ? parseFloat(service.ebReading) : null;
-        const ebReceipt = {
-          receipt_date: ebPaymentModal.unitsRecordedDate, // Use units recorded date
-          tenant_name: "EB bill paid",
-          record_type: "eb_bill_paid" as const,
-          eb_reading_last_month: ebReading !== null ? ebReading - unitsConsumed : 0,
-          eb_reading_this_month: ebReading !== null ? ebReading : unitsConsumed,
-          units_consumed: unitsConsumed,
-          eb_rate_per_unit: unitsConsumed > 0 ? ebAmount / unitsConsumed : 0,
-          eb_charges: ebAmount,
-          rent_amount: 0,
-          total_amount: ebAmount,
-          received_date: ebPaymentModal.paymentDate, // Use payment date
-          payment_mode: "manual",
-          consumer_number: service.consumerNumber,
-        };
-        await createReceipt(ebReceipt);
-      }
-
-      toast.success(`Recorded ${filledServices.length} EB bill payment${filledServices.length !== 1 ? 's' : ''} successfully!`);
-      loadReceipts();
-      setEbPaymentModal({
-        isOpen: false,
-        paymentDate: "",
-        unitsRecordedDate: "",
-        services: defaultEbServices(),
-      });
-    } catch (error) {
-      toast.error("Failed to record EB bill payment");
-      loadReceipts();
-    } finally {
-      setIsSavingEbPayment(false);
-    }
-  };
-
-  const handleEbPaymentModalClose = () => {
-    setEbPaymentModal({
-      isOpen: false,
-      paymentDate: "",
-      unitsRecordedDate: "",
-      services: defaultEbServices(),
-    });
-  };
 
 
 
@@ -673,6 +580,9 @@ const Index = () => {
                     <div>
                       <p className="text-muted-foreground">Charged to Tenants</p>
                       <p className="font-medium">₹{selectedEbRound.totalCharged.toFixed(2)}</p>
+                      {selectedEbRound.extraCollected > 0 && (
+                        <p className="text-xs text-muted-foreground">incl. ₹{selectedEbRound.extraCollected.toFixed(2)} extra collected</p>
+                      )}
                     </div>
                     <div>
                       <p className="text-muted-foreground">
@@ -701,7 +611,7 @@ const Index = () => {
                   </p>
                   {selectedEbRound.meters.length === 0 ? (
                     <p className="text-sm text-muted-foreground">
-                      No meter readings for this round. Use "Record Meter Readings" when you read the tenant meters.
+                      No meter readings for this round. Use "Add My Reading" on the EB tab to add the readings you take with the tenants.
                     </p>
                   ) : (
                     <div className="divide-y">
@@ -770,12 +680,47 @@ const Index = () => {
 
                 <Card className="p-6">
                   <div className="flex items-center justify-between mb-3">
+                    <h4 className="font-semibold">Extra EB Collections</h4>
+                    <Button size="sm" variant="outline" onClick={() => setCollectionRoundKey(selectedEbRound.periodKey)}>
+                      + Add
+                    </Button>
+                  </div>
+                  {selectedEbRound.collections.length === 0 ? (
+                    <p className="text-sm text-muted-foreground">
+                      None. If you collected money from a tenant to cover this round's shortfall, add it here so it counts
+                      towards Charged to Tenants.
+                    </p>
+                  ) : (
+                    <div className="divide-y">
+                      {selectedEbRound.collections.map((c) => (
+                        <div key={c.id} className="flex items-center justify-between gap-3 py-2 text-sm">
+                          <div>
+                            <p className="font-medium">{c.tenantName}</p>
+                            <p className="text-xs text-muted-foreground">
+                              {[c.collectedDate ? format(new Date(c.collectedDate), 'dd MMM yyyy') : null, c.method]
+                                .filter(Boolean)
+                                .join(" • ")}
+                            </p>
+                            {c.note && <p className="text-xs text-muted-foreground">"{c.note}"</p>}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <p className="font-semibold">₹{c.amount.toFixed(2)}</p>
+                            <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => setDeleteCollection(c)}>
+                              Delete
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </Card>
+
+                <Card className="p-6">
+                  <div className="flex items-center justify-between mb-3">
                     <h4 className="font-semibold">EB Bills by Service</h4>
-                    {unpaidServices.length > 1 && (
-                      <Button size="sm" onClick={() => openEbPaymentFor(selectedEbRound, unpaidServices)}>
-                        Record {unpaidServices.length} unpaid
-                      </Button>
-                    )}
+                    <Button size="sm" variant="outline" onClick={() => setEbRoundKey(selectedEbRound.periodKey)}>
+                      Edit round
+                    </Button>
                   </div>
                   <div className="divide-y">
                     {[...EB_CONSUMER_NUMBERS, ...extraBillNumbers].map((consumerNumber) => {
@@ -785,10 +730,16 @@ const Index = () => {
                           <div>
                             <p className="font-medium">{consumerNumber}</p>
                             {bill ? (
+                              <>
                               <p className="text-muted-foreground">
                                 Paid • {bill.unitsConsumed.toFixed(0)} units
                                 {bill.paidDate ? ` • ${format(new Date(bill.paidDate), 'MMM dd, yyyy')}` : ""}
                               </p>
+                              <p className="text-xs text-muted-foreground">
+                                Recorded {format(new Date(bill.recordedDate), 'dd MMM yyyy')}
+                                {bill.ebReading !== null ? ` • EB's reading ${bill.ebReading}` : ""}
+                              </p>
+                              </>
                             ) : (
                               <p className="text-amber-600">Not paid</p>
                             )}
@@ -799,7 +750,7 @@ const Index = () => {
                               size="sm"
                               variant="outline"
                               onClick={() =>
-                                bill ? setUnmarkBill(bill) : openEbPaymentFor(selectedEbRound, [consumerNumber])
+                                bill ? setUnmarkBill(bill) : setEbRoundKey(selectedEbRound.periodKey)
                               }
                             >
                               {bill ? "Mark unpaid" : "Mark paid"}
@@ -813,17 +764,23 @@ const Index = () => {
               </div>
             ) : (
               <div className="space-y-4">
-                {/* Record EB Payment Button */}
                 <div className="flex flex-wrap justify-center gap-2">
-                  <Button onClick={handleEbPaymentClick} className="flex items-center gap-2">
+                  <Button onClick={openCurrentEbRound} className="flex items-center gap-2">
                     <Receipt className="h-4 w-4" />
-                    Record EB Bill Payment
+                    Record EB Round
                   </Button>
-                  <Button variant="outline" onClick={() => setMeterReadingsOpen(true)} className="flex items-center gap-2">
+                  <Button
+                    variant="outline"
+                    onClick={() => setMeterReadingDate(new Date().toISOString().split("T")[0])}
+                    className="flex items-center gap-2"
+                  >
                     <Gauge className="h-4 w-4" />
-                    Record Meter Readings
+                    Add My Reading
                   </Button>
                 </div>
+                <p className="text-xs text-center text-muted-foreground -mt-2">
+                  Record EB Round: EB's bimonthly reading and the bill payment. Add My Reading: your own monthly reading.
+                </p>
 
                 {ebReconciliation.length > 0 && (
                   <div className="space-y-3">
@@ -841,6 +798,9 @@ const Index = () => {
                             <div>
                               <p className="text-muted-foreground">Charged to Tenants</p>
                               <p className="font-medium">₹{ebRunningBalance.totalCharged.toFixed(2)}</p>
+                              {ebRunningBalance.extraCollected > 0 && (
+                                <p className="text-xs text-muted-foreground">incl. ₹{ebRunningBalance.extraCollected.toFixed(2)} extra collected</p>
+                              )}
                             </div>
                             <div>
                               <p className="text-muted-foreground">Total Difference</p>
@@ -887,6 +847,9 @@ const Index = () => {
                           <div>
                             <p className="text-muted-foreground">Charged to Tenants</p>
                             <p className="font-medium">₹{round.totalCharged.toFixed(2)}</p>
+                            {round.extraCollected > 0 && (
+                              <p className="text-xs text-muted-foreground">incl. ₹{round.extraCollected.toFixed(2)} extra</p>
+                            )}
                           </div>
                           <div>
                             <p className="text-muted-foreground">
@@ -923,6 +886,73 @@ const Index = () => {
                         {loadingMore === "eb" ? "Loading..." : "Show older records"}
                       </Button>
                     )}
+                  </div>
+                )}
+
+                {meterLog.length > 0 && (
+                  <div className="space-y-3">
+                    <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">
+                      My Meter Readings
+                    </h3>
+                    <Card className="p-0 overflow-hidden">
+                      <div className="grid grid-cols-[5.5rem_repeat(3,1fr)] gap-2 px-4 py-2 text-[11px] uppercase tracking-wide text-muted-foreground border-b">
+                        <span>Month</span>
+                        {EB_CONSUMER_NUMBERS.map((n) => (
+                          <span key={n} className="text-right">…{n.slice(-4)}</span>
+                        ))}
+                      </div>
+                      <div className="divide-y">
+                        {(showAllMeterLog ? meterLog : meterLog.slice(0, 6)).map((row) => (
+                          <button
+                            key={row.monthKey}
+                            type="button"
+                            className="w-full text-left px-4 py-2 hover:bg-muted/50 transition-colors"
+                            onClick={() => setMeterReadingDate(row.date)}
+                          >
+                            <div className="grid grid-cols-[5.5rem_repeat(3,1fr)] gap-2 text-sm items-baseline">
+                              <div>
+                                <p className="font-medium">{format(new Date(`${row.monthKey}-01`), 'MMM yyyy')}</p>
+                                <p className="text-xs text-muted-foreground">{format(new Date(row.date), 'dd MMM')}</p>
+                              </div>
+                              {EB_CONSUMER_NUMBERS.map((n) => {
+                                const cell = row.cells[n];
+                                return (
+                                  <div key={n} className="text-right">
+                                    {cell ? (
+                                      <>
+                                        <p>{cell.reading.reading}</p>
+                                        <p className="text-xs text-muted-foreground">
+                                          {cell.usedSincePrevious !== null ? `+${cell.usedSincePrevious.toFixed(0)}` : "first"}
+                                        </p>
+                                      </>
+                                    ) : (
+                                      <p className="text-muted-foreground">—</p>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                            {row.tenantUnits !== null && (
+                              <p className="text-xs text-muted-foreground mt-1">
+                                Tenants charged {row.tenantUnits.toFixed(0)} units this month
+                              </p>
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                      {meterLog.length > 6 && (
+                        <button
+                          type="button"
+                          className="w-full px-4 py-2 text-sm text-muted-foreground hover:bg-muted/50 border-t"
+                          onClick={() => setShowAllMeterLog((v) => !v)}
+                        >
+                          {showAllMeterLog ? "Show fewer months" : `Show all ${meterLog.length} months`}
+                        </button>
+                      )}
+                    </Card>
+                    <p className="text-xs text-muted-foreground">
+                      Tap a month to edit it. "+" is units used since your previous reading of that meter.
+                    </p>
                   </div>
                 )}
 
@@ -975,13 +1005,50 @@ const Index = () => {
         </AlertDialogContent>
       </AlertDialog>
 
-      <MeterReadingsDialog
-        open={meterReadingsOpen}
-        onClose={() => setMeterReadingsOpen(false)}
+      <MeterReadingDialog
+        initialDate={meterReadingDate}
         consumerNumbers={EB_CONSUMER_NUMBERS}
         readings={meterReadings}
+        onClose={() => setMeterReadingDate(null)}
         onSave={handleSaveMeterReadings}
       />
+
+      <EbRoundDialog
+        roundKey={ebRoundKey}
+        meters={ebRoundMeters}
+        onClose={() => setEbRoundKey(null)}
+        onSave={handleSaveEbRound}
+      />
+
+      <EbCollectionDialog
+        roundKey={collectionRoundKey}
+        suggestedAmount={
+          collectionRoundKey
+            ? ebReconciliation.find(r => r.periodKey === collectionRoundKey && !r.isPending)?.variance ?? null
+            : null
+        }
+        tenantNames={tenantNames}
+        methods={paymentMethods}
+        onClose={() => setCollectionRoundKey(null)}
+        onSave={handleSaveCollection}
+      />
+
+      <AlertDialog open={!!deleteCollection} onOpenChange={(open) => !open && setDeleteCollection(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Remove this collection?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {deleteCollection
+                ? `₹${deleteCollection.amount.toFixed(2)} from ${deleteCollection.tenantName} will no longer count towards this round. You can add it again.`
+                : ""}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={handleConfirmDeleteCollection}>Remove</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog open={!!deleteMeterReading} onOpenChange={(open) => !open && setDeleteMeterReading(null)}>
         <AlertDialogContent>
@@ -999,96 +1066,6 @@ const Index = () => {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-
-      {/* EB Payment Modal */}
-      <Dialog open={ebPaymentModal.isOpen} onOpenChange={handleEbPaymentModalClose}>
-        <DialogContent className="sm:max-w-lg max-h-[85vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>Record EB Bill Payment (Bi-monthly)</DialogTitle>
-          </DialogHeader>
-
-          <div className="space-y-4 py-4">
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-2">
-                <Label htmlFor="unitsRecordedDate">Units Recorded Date</Label>
-                <Input
-                  id="unitsRecordedDate"
-                  type="date"
-                  value={ebPaymentModal.unitsRecordedDate}
-                  onChange={(e) => setEbPaymentModal(prev => ({ ...prev, unitsRecordedDate: e.target.value }))}
-                />
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="paymentDate">Payment Date</Label>
-                <Input
-                  id="paymentDate"
-                  type="date"
-                  value={ebPaymentModal.paymentDate}
-                  onChange={(e) => setEbPaymentModal(prev => ({ ...prev, paymentDate: e.target.value }))}
-                />
-              </div>
-            </div>
-
-            <p className="text-xs text-muted-foreground">
-              Both dates apply to every service below. Leave a row blank to skip it for this round. "EB's reading" is the current meter reading printed on the bill; enter it to see how many units tenants will pay for next round.
-            </p>
-
-            <div className="rounded-lg border">
-              <div className="grid grid-cols-3 gap-2 px-3 py-2 text-xs text-muted-foreground uppercase tracking-wide border-b">
-                <span>Units</span>
-                <span>Amount (₹)</span>
-                <span>EB's reading</span>
-              </div>
-              <div className="divide-y">
-                {ebPaymentModal.services.map((service, index) => (
-                  <div key={index} className="p-3 space-y-2">
-                    <p className="text-sm font-medium">{service.consumerNumber}</p>
-                    <div className="grid grid-cols-3 gap-2">
-                    <Input
-                      aria-label={`Units consumed for ${service.consumerNumber}`}
-                      type="number"
-                      step="0.01"
-                      placeholder="Units"
-                      value={service.unitsConsumed}
-                      onChange={(e) => handleEbServiceChange(index, "unitsConsumed", e.target.value)}
-                    />
-                    <Input
-                      aria-label={`EB amount for ${service.consumerNumber}`}
-                      type="number"
-                      step="0.01"
-                      placeholder="Amount"
-                      value={service.ebAmount}
-                      onChange={(e) => handleEbServiceChange(index, "ebAmount", e.target.value)}
-                    />
-                    <Input
-                      aria-label={`EB's meter reading on the bill for ${service.consumerNumber}`}
-                      type="number"
-                      step="0.01"
-                      placeholder="Optional"
-                      value={service.ebReading}
-                      onChange={(e) => handleEbServiceChange(index, "ebReading", e.target.value)}
-                    />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <DialogFooter>
-            <Button variant="outline" onClick={handleEbPaymentModalClose}>
-              Cancel
-            </Button>
-            <Button onClick={handleEbPaymentConfirm} disabled={isSavingEbPayment}>
-              {isSavingEbPayment
-                ? "Saving..."
-                : `Record Payment${ebPaymentModal.services.filter(s => s.unitsConsumed.trim() || s.ebAmount.trim()).length > 1 ? "s" : ""}`}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
 
     </div>
   );

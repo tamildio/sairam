@@ -24,7 +24,7 @@ Function (`netlify/functions/records.ts`) so the Airtable token never reaches th
    | `payment_mode` | Single line text, allow blank |
    | `include_in_eb_used` | Checkbox (default checked) |
    | `receipts_count` | Number (integer), allow blank |
-   | `record_type` | Single select: `receipt`, `eb_bill_paid`, `eb_bill_aggregate`, `eb_used_aggregate`, `eb_meter_reading` |
+   | `record_type` | Single select: `receipt`, `eb_bill_paid`, `eb_bill_aggregate`, `eb_used_aggregate`, `eb_meter_reading`, `eb_collection` |
    | `consumer_number` | Single line text, allow blank (EB service number) |
    | `receipt_no` | Single line text, allow blank |
 

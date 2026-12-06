@@ -35,7 +35,7 @@ const toRecord = (r: { id: string; fields: Record<string, unknown>; createdTime:
   ...r.fields,
 });
 
-const RECORD_TYPES = ["receipt", "eb_bill_paid", "eb_bill_aggregate", "eb_used_aggregate", "eb_meter_reading"];
+const RECORD_TYPES = ["receipt", "eb_bill_paid", "eb_bill_aggregate", "eb_used_aggregate", "eb_meter_reading", "eb_collection"];
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 // Optional server-side narrowing so the browser doesn't have to download (and

@@ -6,7 +6,7 @@ const RECORDS_ENDPOINT = "/api/records";
 // Stored as its own field so aggregate rows don't have to be identified by
 // magic tenant_name strings ("Tenant EB bill", "Tenant EB Used", ...).
 // eb_meter_reading: your own reading of an EB meter (consumer_number), taken the day you read the tenant meters.
-export type RecordType = "receipt" | "eb_bill_paid" | "eb_bill_aggregate" | "eb_used_aggregate" | "eb_meter_reading";
+export type RecordType = "receipt" | "eb_bill_paid" | "eb_bill_aggregate" | "eb_used_aggregate" | "eb_meter_reading" | "eb_collection";
 
 export interface ReceiptRecord {
   id: string;
