@@ -5,7 +5,8 @@ const RECORDS_ENDPOINT = "/api/records";
 // Distinguishes a real tenant receipt from the auto-generated monthly rollups.
 // Stored as its own field so aggregate rows don't have to be identified by
 // magic tenant_name strings ("Tenant EB bill", "Tenant EB Used", ...).
-export type RecordType = "receipt" | "eb_bill_paid" | "eb_bill_aggregate" | "eb_used_aggregate";
+// eb_meter_reading: your own reading of an EB meter (consumer_number), taken the day you read the tenant meters.
+export type RecordType = "receipt" | "eb_bill_paid" | "eb_bill_aggregate" | "eb_used_aggregate" | "eb_meter_reading";
 
 export interface ReceiptRecord {
   id: string;
@@ -23,7 +24,7 @@ export interface ReceiptRecord {
   payment_mode: string | null;
   include_in_eb_used?: boolean | null;
   receipts_count?: number | null;
-  // Which EB service/meter this bill payment belongs to (only set on eb_bill_paid rows).
+  // Which EB service/meter this row belongs to (eb_bill_paid and eb_meter_reading rows).
   consumer_number?: string | null;
   receipt_no?: string | null;
   created_at: string;

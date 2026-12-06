@@ -341,6 +341,29 @@ export interface EbRoundBill {
   unitsConsumed: number;
   receiptNo: string | null;
   paidDate: string | null;
+  ebReading: number | null; // EB's meter reading printed on the bill, if it was entered
+}
+
+// Your own reading of an EB meter, taken the day you read the tenant meters.
+export interface EbMeterReading {
+  id: string;
+  consumerNumber: string;
+  date: string; // YYYY-MM-DD
+  reading: number;
+}
+
+// One EB meter within a round, lined up against your own readings.
+export interface EbRoundMeter {
+  consumerNumber: string;
+  startReading: EbMeterReading | null; // your last reading before the round's two months
+  endReading: EbMeterReading | null; // your last reading in the round's billing month
+  // Units between your two readings: the same dates the tenants were charged for.
+  sameWindowUnits: number | null;
+  ebReading: number | null;
+  // Units used between your reading and EB's. Tenants pay for these next round,
+  // because their meters keep counting.
+  carryForwardUnits: number | null;
+  carryForwardAmount: number | null; // at this bill's average rate per unit
 }
 
 export interface EbReconciliationRound {
@@ -349,9 +372,14 @@ export interface EbReconciliationRound {
   totalPaid: number; // sum of all EB service bills for this round
   totalCharged: number; // sum of Tenant EB Used for the 2 calendar months this round covers
   variance: number; // totalPaid - totalCharged (positive = paid more than collected from tenants)
+  unitsBilled: number; // units on the EB bills for this round (0 if pending)
+  unitsCharged: number; // units charged to tenants across the round's months
   isPending: boolean; // true if tenants have been charged but no EB bill has arrived yet
   monthlyCharges: EbRoundMonthlyCharge[]; // tenant EB Used broken out per calendar month
   bills: EbRoundBill[]; // EB bill paid broken out per consumer number/service
+  meters: EbRoundMeter[]; // only meters with at least one of your readings or EB's reading
+  carryForwardUnits: number; // sum over meters with both readings
+  carryForwardAmount: number;
 }
 
 type ReconciliationInput = Pick<
@@ -367,7 +395,31 @@ type ReconciliationInput = Pick<
   | "tenant_name"
   | "eb_charges"
   | "include_in_eb_used"
+  | "eb_reading_last_month"
+  | "eb_reading_this_month"
 >;
+
+// Bills recorded with EB's reading store it as eb_reading_this_month, and EB's previous
+// reading as eb_reading_last_month (bills up to May 2026 were stored this way too).
+// Bills without it stored 0 / units, and a few old rows hold a stray 0 reading, so a
+// reading only counts when it is larger than the one before it.
+const ebReadingOnBill = (b: Pick<ReceiptRecord, "eb_reading_last_month" | "eb_reading_this_month">) =>
+  b.eb_reading_last_month > 0 && b.eb_reading_this_month > b.eb_reading_last_month ? b.eb_reading_this_month : null;
+
+export const meterReadingsFrom = (
+  records: Pick<ReceiptRecord, "id" | "record_type" | "receipt_date" | "consumer_number" | "eb_reading_this_month">[]
+): EbMeterReading[] =>
+  records
+    .filter((r) => r.record_type === "eb_meter_reading" && r.consumer_number)
+    .map((r) => ({ id: r.id, consumerNumber: r.consumer_number!, date: r.receipt_date, reading: r.eb_reading_this_month }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+// Each meter's most recent reading of yours.
+export const latestMeterReadings = (readings: EbMeterReading[]) => {
+  const latest = new Map<string, EbMeterReading>();
+  readings.forEach((r) => latest.set(r.consumerNumber, r)); // sorted oldest first, so the last one wins
+  return latest;
+};
 
 const monthKeyOf = (dateStr: string) => {
   const d = new Date(dateStr);
@@ -419,6 +471,49 @@ export const computeEbReconciliation = (receipts: ReconciliationInput[]): EbReco
       }))
       .sort((a, b) => a.monthKey.localeCompare(b.monthKey));
 
+  const meterReadings = meterReadingsFrom(receipts);
+  const lastReadingIn = (consumerNumber: string, monthKey: string) =>
+    meterReadings.filter((m) => m.consumerNumber === consumerNumber && m.date.slice(0, 7) === monthKey).pop() ?? null;
+
+  // A round covers [month before, billing month]; tenant receipts in the month before
+  // start from the readings taken the month before that.
+  const metersFor = (key: string, bills: ReconciliationInput[]): EbRoundMeter[] => {
+    const [year, month] = key.split("-").map(Number);
+    const prevKey = prevMonthKeyOf(year, month);
+    const [py, pm] = prevKey.split("-").map(Number);
+    const startKey = prevMonthKeyOf(py, pm);
+    const numbers = new Set<string>([
+      ...meterReadings.map((m) => m.consumerNumber),
+      ...bills.map((b) => b.consumer_number).filter((n): n is string => !!n),
+    ]);
+    return Array.from(numbers)
+      .sort()
+      .map((consumerNumber) => {
+        const bill = bills.find((b) => b.consumer_number === consumerNumber);
+        const ebReading = bill ? ebReadingOnBill(bill) : null;
+        const startReading = lastReadingIn(consumerNumber, startKey);
+        const endReading = lastReadingIn(consumerNumber, key);
+        const carryForwardUnits = ebReading !== null && endReading ? ebReading - endReading.reading : null;
+        const rate = bill && bill.units_consumed > 0 ? bill.total_amount / bill.units_consumed : 0;
+        return {
+          consumerNumber,
+          startReading,
+          endReading,
+          sameWindowUnits: startReading && endReading ? endReading.reading - startReading.reading : null,
+          ebReading,
+          carryForwardUnits,
+          carryForwardAmount: carryForwardUnits !== null ? carryForwardUnits * rate : null,
+        };
+      })
+      .filter((m) => m.startReading || m.endReading || m.ebReading !== null);
+  };
+
+  const withCarryForward = (meters: EbRoundMeter[]) => ({
+    meters,
+    carryForwardUnits: meters.reduce((s, m) => s + (m.carryForwardUnits ?? 0), 0),
+    carryForwardAmount: meters.reduce((s, m) => s + (m.carryForwardAmount ?? 0), 0),
+  });
+
   const billsByMonth = new Map<string, ReconciliationInput[]>();
   ebBills.forEach((r) => {
     const key = monthKeyOf(r.receipt_date);
@@ -436,6 +531,7 @@ export const computeEbReconciliation = (receipts: ReconciliationInput[]): EbReco
     coveredMonths.add(key);
     coveredMonths.add(prevKey);
     const totalCharged = (usedByMonth.get(key)?.amount || 0) + (usedByMonth.get(prevKey)?.amount || 0);
+    const unitsCharged = (usedByMonth.get(key)?.units || 0) + (usedByMonth.get(prevKey)?.units || 0);
 
     return {
       periodKey: key,
@@ -443,6 +539,8 @@ export const computeEbReconciliation = (receipts: ReconciliationInput[]): EbReco
       totalPaid,
       totalCharged,
       variance: totalPaid - totalCharged,
+      unitsBilled: bills.reduce((sum, b) => sum + b.units_consumed, 0),
+      unitsCharged,
       isPending: false,
       monthlyCharges: monthlyChargesFor(prevKey, key),
       bills: bills.map((b) => ({
@@ -452,7 +550,9 @@ export const computeEbReconciliation = (receipts: ReconciliationInput[]): EbReco
         unitsConsumed: b.units_consumed,
         receiptNo: b.receipt_no ?? null,
         paidDate: b.received_date ?? null,
+        ebReading: ebReadingOnBill(b),
       })),
+      ...withCarryForward(metersFor(key, bills)),
     };
   });
 
@@ -486,12 +586,42 @@ export const computeEbReconciliation = (receipts: ReconciliationInput[]): EbReco
       totalPaid: 0,
       totalCharged,
       variance: -totalCharged,
+      unitsBilled: 0,
+      unitsCharged: monthlyCharges.reduce((sum, m) => sum + m.unitsConsumed, 0),
       isPending: true,
       monthlyCharges,
       bills: [],
+      ...withCarryForward(metersFor(key, [])),
     });
   });
 
   rounds.sort((a, b) => b.periodKey.localeCompare(a.periodKey));
   return rounds;
+};
+
+export interface EbRunningBalance {
+  roundCount: number;
+  totalPaid: number;
+  totalCharged: number;
+  variance: number; // positive = paid EB more than collected from tenants, over all these rounds
+  unitsBilled: number;
+  unitsCharged: number;
+}
+
+// Totals across billed rounds only. You read tenant meters a few days before EB
+// does, so each round is shifted by those days; the shift mostly cancels out
+// from round to round, so the running total is a fairer signal than any one round.
+export const computeEbRunningBalance = (rounds: EbReconciliationRound[]): EbRunningBalance => {
+  const billed = rounds.filter((r) => !r.isPending);
+  const sum = (pick: (r: EbReconciliationRound) => number) => billed.reduce((s, r) => s + pick(r), 0);
+  const totalPaid = sum((r) => r.totalPaid);
+  const totalCharged = sum((r) => r.totalCharged);
+  return {
+    roundCount: billed.length,
+    totalPaid,
+    totalCharged,
+    variance: totalPaid - totalCharged,
+    unitsBilled: sum((r) => r.unitsBilled),
+    unitsCharged: sum((r) => r.unitsCharged),
+  };
 };
