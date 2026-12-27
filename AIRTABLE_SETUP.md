@@ -24,7 +24,7 @@ Function (`netlify/functions/records.ts`) so the Airtable token never reaches th
    | `payment_mode` | Single line text, allow blank |
    | `include_in_eb_used` | Checkbox (default checked) |
    | `receipts_count` | Number (integer), allow blank |
-   | `record_type` | Single select: `receipt`, `eb_bill_paid`, `eb_bill_aggregate`, `eb_used_aggregate`, `eb_meter_reading`, `eb_collection` |
+   | `record_type` | Single select: `receipt`, `eb_bill_paid`, `eb_bill_aggregate`, `eb_used_aggregate`, `eb_meter_reading`, `eb_collection`, `advance` |
    | `consumer_number` | Single line text, allow blank (EB service number) |
    | `receipt_no` | Single line text, allow blank |
 
@@ -48,10 +48,14 @@ Locally, create `.env` (gitignored) at the repo root:
 AIRTABLE_PAT=pat...
 AIRTABLE_BASE_ID=app...
 AIRTABLE_TABLE_NAME=RentReceipts
+APP_KEY=...
 ```
+
+`APP_KEY` locks the API. Make one with `openssl rand -hex 16`. The app asks for it once on
+each device. Without it set, the API refuses every request.
 
 Run with `netlify dev` (not plain `vite dev`) so the Netlify Function has access
 to these variables and `/api/records` resolves correctly.
 
-In the Netlify dashboard for the deployed site, set the same three variables under
+In the Netlify dashboard for the deployed site, set the same four variables under
 **Site configuration → Environment variables**.

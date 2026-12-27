@@ -17,6 +17,7 @@ import { ReceiptDetailView } from "@/components/ReceiptDetailView";
 import { EbRoundDialog } from "@/components/EbRoundDialog";
 import { MeterReadingDialog } from "@/components/MeterReadingDialog";
 import { EbCollectionDialog } from "@/components/EbCollectionDialog";
+import { AdvancesView } from "@/components/AdvancesView";
 import { FileText, ArrowLeft, Receipt, Gauge } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -30,7 +31,7 @@ interface ReceiptRecord {
   id: string;
   receipt_date: string;
   tenant_name: string;
-  record_type: "receipt" | "eb_bill_paid" | "eb_bill_aggregate" | "eb_used_aggregate" | "eb_meter_reading" | "eb_collection";
+  record_type: "receipt" | "eb_bill_paid" | "eb_bill_aggregate" | "eb_used_aggregate" | "eb_meter_reading" | "eb_collection" | "advance";
   eb_reading_last_month: number;
   eb_reading_this_month: number;
   eb_rate_per_unit: number;
@@ -93,6 +94,7 @@ const Index = () => {
   // Round (bill month) the Extra EB Collection form is adding to; null = closed.
   const [collectionRoundKey, setCollectionRoundKey] = useState<string | null>(null);
   const [deleteCollection, setDeleteCollection] = useState<EbCollection | null>(null);
+  const [showAdvances, setShowAdvances] = useState(false);
   const navigate = useNavigate();
 
   // A round covers its billing month plus the month before it. The oldest loaded month
@@ -448,7 +450,9 @@ const Index = () => {
           </TabsContent>
 
           <TabsContent value="receipts">
-            {selectedReceipt ? (
+            {showAdvances ? (
+              <AdvancesView onBack={() => setShowAdvances(false)} />
+            ) : selectedReceipt ? (
               <div className="space-y-4">
                 <div className="flex gap-2">
                   <Button onClick={handleBackToReceipts} variant="outline" className="flex-1">
@@ -546,6 +550,13 @@ const Index = () => {
                   >
                     {loadingMore === "receipts" ? "Loading..." : "Show previous month"}
                   </Button>
+                )}
+                {!loading && (
+                  <div className="text-center">
+                    <Button variant="link" size="sm" onClick={() => setShowAdvances(true)}>
+                      View advances
+                    </Button>
+                  </div>
                 )}
               </div>
             )}

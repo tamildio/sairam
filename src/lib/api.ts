@@ -412,6 +412,46 @@ export const createEbCollection = (c: Omit<EbCollection, "id">) =>
     receipt_no: c.note,
   });
 
+// The advance (deposit) a tenant paid when moving in. Stored as an "advance" row:
+// receipt_date is when it was paid, payment_mode is how, and receipt_no holds the optional note.
+export interface Advance {
+  id: string;
+  tenantName: string;
+  amount: number;
+  date: string; // YYYY-MM-DD
+  method: string | null;
+  note: string | null;
+}
+
+export const fetchAdvances = async (): Promise<Advance[]> =>
+  (await listReceipts({ types: ["advance"] }))
+    .map((r) => ({
+      id: r.id,
+      tenantName: r.tenant_name,
+      amount: r.total_amount,
+      date: r.receipt_date,
+      method: r.payment_mode ?? null,
+      note: r.receipt_no ?? null,
+    }))
+    .sort((a, b) => b.date.localeCompare(a.date));
+
+export const createAdvance = (a: Omit<Advance, "id">) =>
+  insertReceipt({
+    receipt_date: a.date,
+    tenant_name: a.tenantName,
+    record_type: "advance",
+    eb_reading_last_month: 0,
+    eb_reading_this_month: 0,
+    units_consumed: 0,
+    eb_rate_per_unit: 0,
+    eb_charges: 0,
+    rent_amount: 0,
+    total_amount: a.amount,
+    payment_mode: a.method,
+    include_in_eb_used: false,
+    receipt_no: a.note,
+  });
+
 // Your own reading of an EB meter, taken the day you read the tenant meters.
 export interface EbMeterReading {
   id: string;

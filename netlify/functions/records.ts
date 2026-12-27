@@ -1,41 +1,10 @@
 import type { Handler } from "@netlify/functions";
+import { airtableRequest, listAll, toRecord } from "../lib/airtable.ts";
+import { checkAppKey } from "../lib/auth.ts";
 
 // Thin proxy in front of a single Airtable table. Keeps the Personal Access
 // Token server-side; the browser only ever talks to this function.
-const AIRTABLE_API_URL = "https://api.airtable.com/v0";
-
-const airtableRequest = async (path: string, init: RequestInit = {}) => {
-  const pat = process.env.AIRTABLE_PAT;
-  const baseId = process.env.AIRTABLE_BASE_ID;
-  const table = process.env.AIRTABLE_TABLE_NAME || "RentReceipts";
-
-  if (!pat || !baseId) {
-    throw new Error("Missing AIRTABLE_PAT or AIRTABLE_BASE_ID environment variables");
-  }
-
-  const res = await fetch(`${AIRTABLE_API_URL}/${baseId}/${encodeURIComponent(table)}${path}`, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${pat}`,
-      "Content-Type": "application/json",
-      ...init.headers,
-    },
-  });
-
-  const body = await res.json();
-  if (!res.ok) {
-    throw new Error(body?.error?.message || `Airtable request failed (${res.status})`);
-  }
-  return body;
-};
-
-const toRecord = (r: { id: string; fields: Record<string, unknown>; createdTime: string }) => ({
-  id: r.id,
-  created_at: r.createdTime,
-  ...r.fields,
-});
-
-const RECORD_TYPES = ["receipt", "eb_bill_paid", "eb_bill_aggregate", "eb_used_aggregate", "eb_meter_reading", "eb_collection"];
+const RECORD_TYPES = ["receipt", "eb_bill_paid", "eb_bill_aggregate", "eb_used_aggregate", "eb_meter_reading", "eb_collection", "advance"];
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 // Optional server-side narrowing so the browser doesn't have to download (and
@@ -62,28 +31,10 @@ const buildFilter = (params: Record<string, string | undefined>) => {
   return clauses.length > 0 ? `AND(${clauses.join(",")})` : undefined;
 };
 
-// Fetches matching rows, following Airtable's 100-record pagination.
-const listAll = async (filterByFormula?: string, newestFirst = false, maxRecords?: number) => {
-  const records: ReturnType<typeof toRecord>[] = [];
-  let offset: string | undefined;
-  do {
-    const query = new URLSearchParams();
-    if (filterByFormula) query.set("filterByFormula", filterByFormula);
-    if (newestFirst) {
-      query.set("sort[0][field]", "receipt_date");
-      query.set("sort[0][direction]", "desc");
-    }
-    if (maxRecords) query.set("maxRecords", String(maxRecords));
-    if (offset) query.set("offset", offset);
-    const qs = query.toString();
-    const page = await airtableRequest(qs ? `?${qs}` : "");
-    records.push(...page.records.map(toRecord));
-    offset = page.offset;
-  } while (offset);
-  return records;
-};
-
 export const handler: Handler = async (event) => {
+  const denied = checkAppKey(event.headers);
+  if (denied) return denied;
+
   const id = event.queryStringParameters?.id;
 
   try {
@@ -106,9 +57,12 @@ export const handler: Handler = async (event) => {
 
       case "POST": {
         const fields = JSON.parse(event.body || "{}");
+        // Airtable refuses a record_type it hasn't seen unless `typecast` is on, which adds it to
+        // the field's options. Only for "advance", so a typo elsewhere can't create an option.
+        const typecast = fields.record_type === "advance";
         const record = await airtableRequest("", {
           method: "POST",
-          body: JSON.stringify({ fields }),
+          body: JSON.stringify(typecast ? { fields, typecast } : { fields }),
         });
         return { statusCode: 201, body: JSON.stringify(toRecord(record)) };
       }

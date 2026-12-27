@@ -7,15 +7,8 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Calendar } from "lucide-react";
 import { toast } from "sonner";
-import { fetchLatestTenantReceipt } from "@/lib/api";
-
-const TENANTS = [
-  { name: "Maadi veedu", rent: 2500 },
-  { name: "Rajalakshmi", rent: 3500 },
-  { name: "Sudhaagar", rent: 3500 },
-  { name: "Mani Saranya house", rent: 3000 },
-  { name: "Paati first house", rent: 3500 },
-];
+import { fetchLatestTenantReceipt, fetchRecentTenantReceipts, RECENT_RECEIPT_MONTHS } from "@/lib/api";
+import { adjustedReading, EB_RATE_PER_UNIT, SHARED_METER, TENANTS } from "@/lib/billing";
 
 interface RentBillFormProps {
   onGenerate: (data: BillData, receiptId: string) => void;
@@ -51,11 +44,13 @@ export const RentBillForm = ({ onGenerate }: RentBillFormProps) => {
     lastMonthReading: NaN,
     currentMonthReading: NaN,
     rentAmount: TENANTS[0].rent,
-    ebRatePerUnit: 7,
+    ebRatePerUnit: EB_RATE_PER_UNIT,
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [includeEbFee, setIncludeEbFee] = useState(true);
   const [includeInEbUsed, setIncludeInEbUsed] = useState(true);
+
+  const isSharedMeter = formData.tenantName === SHARED_METER.tenant;
 
   // Load the initial tenant's last reading on mount
   useEffect(() => {
@@ -89,7 +84,22 @@ export const RentBillForm = ({ onGenerate }: RentBillFormProps) => {
 
     try {
       const lastReading = isNaN(formData.lastMonthReading) ? 0 : formData.lastMonthReading;
-      const unitsConsumed = formData.currentMonthReading - lastReading;
+      let currentReading = formData.currentMonthReading;
+      if (isSharedMeter) {
+        // The common meter's reading was typed in; the bill shows the adjusted one.
+        const receipts = await fetchRecentTenantReceipts(RECENT_RECEIPT_MONTHS);
+        const adjusted = adjustedReading(receipts, formData.date, currentReading);
+        if (adjusted === null) {
+          toast.error(`Save ${SHARED_METER.subTenant}'s bill for this month first`);
+          return;
+        }
+        if (adjusted < lastReading) {
+          toast.error(`${SHARED_METER.subTenant} used more units than the common meter moved. Check both readings.`);
+          return;
+        }
+        currentReading = adjusted;
+      }
+      const unitsConsumed = currentReading - lastReading;
       const ebCharges = unitsConsumed * formData.ebRatePerUnit;
       // Calculate total amount: include EB charges only if checkbox is checked
       const totalAmount = includeEbFee 
@@ -107,7 +117,7 @@ export const RentBillForm = ({ onGenerate }: RentBillFormProps) => {
         receipt_date: formData.date,
         tenant_name: formData.tenantName,
         eb_reading_last_month: lastReading,
-        eb_reading_this_month: formData.currentMonthReading,
+        eb_reading_this_month: currentReading,
         eb_rate_per_unit: formData.ebRatePerUnit,
         units_consumed: unitsConsumed,
         eb_charges: ebCharges,
@@ -123,7 +133,7 @@ export const RentBillForm = ({ onGenerate }: RentBillFormProps) => {
       
       toast.success("Receipt generated! Click 'Save & Download' to save it.");
       // Pass the receipt data along with form data, but no receipt ID yet
-      onGenerate({ ...formData, includeEbFee, receiptData }, '');
+      onGenerate({ ...formData, currentMonthReading: currentReading, includeEbFee, receiptData }, '');
     } catch (error) {
       console.error("❌ Error preparing receipt:", error);
       console.error("❌ Error details:", {
@@ -251,7 +261,7 @@ export const RentBillForm = ({ onGenerate }: RentBillFormProps) => {
           </div>
 
           <div className="space-y-2">
-            <Label htmlFor="currentMonth">Current Month EB Reading</Label>
+            <Label htmlFor="currentMonth">{isSharedMeter ? "Common Meter Reading" : "Current Month EB Reading"}</Label>
             <Input
               id="currentMonth"
               type="number"
@@ -259,8 +269,14 @@ export const RentBillForm = ({ onGenerate }: RentBillFormProps) => {
               value={isNaN(formData.currentMonthReading) ? '' : formData.currentMonthReading}
               onChange={(e) => handleChange('currentMonthReading', e.target.value)}
               placeholder="Enter reading"
+              aria-describedby={isSharedMeter ? "sharedMeterHelp" : undefined}
               required
             />
+            {isSharedMeter && (
+              <p id="sharedMeterHelp" className="text-sm text-muted-foreground">
+                {SHARED_METER.subTenant}'s units are taken off for you.
+              </p>
+            )}
           </div>
         </div>
 

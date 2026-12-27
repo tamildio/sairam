@@ -6,7 +6,7 @@ const RECORDS_ENDPOINT = "/api/records";
 // Stored as its own field so aggregate rows don't have to be identified by
 // magic tenant_name strings ("Tenant EB bill", "Tenant EB Used", ...).
 // eb_meter_reading: your own reading of an EB meter (consumer_number), taken the day you read the tenant meters.
-export type RecordType = "receipt" | "eb_bill_paid" | "eb_bill_aggregate" | "eb_used_aggregate" | "eb_meter_reading" | "eb_collection";
+export type RecordType = "receipt" | "eb_bill_paid" | "eb_bill_aggregate" | "eb_used_aggregate" | "eb_meter_reading" | "eb_collection" | "advance";
 
 export interface ReceiptRecord {
   id: string;
@@ -75,6 +75,23 @@ const writeCache = (key: string, records: ReceiptRecord[]) => {
   }
 };
 
+// The key that unlocks the API (APP_KEY in Netlify), typed once per device - see AppKeyGate.
+const APP_KEY_STORAGE = "sairam:app-key";
+export const APP_KEY_REJECTED = "sairam:app-key-rejected";
+
+export const getAppKey = () => {
+  try {
+    return localStorage.getItem(APP_KEY_STORAGE) ?? "";
+  } catch {
+    return "";
+  }
+};
+export const setAppKey = (key: string) => localStorage.setItem(APP_KEY_STORAGE, key);
+export const clearAppKey = () => {
+  localStorage.removeItem(APP_KEY_STORAGE);
+  clearListCache();
+};
+
 const inFlight = new Map<string, Promise<ReceiptRecord[]>>();
 
 export const clearListCache = () => {
@@ -98,10 +115,14 @@ const request = async (
       : RECORDS_ENDPOINT;
   const res = await fetch(url, {
     method,
-    headers: body ? { "Content-Type": "application/json" } : undefined,
+    headers: { "x-app-key": getAppKey(), ...(body ? { "Content-Type": "application/json" } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
 
+  if (res.status === 401) {
+    clearAppKey();
+    window.dispatchEvent(new Event(APP_KEY_REJECTED));
+  }
   if (!res.ok) {
     const errorBody = await res.json().catch(() => ({}));
     throw new Error(errorBody?.error || `Request failed (${res.status})`);
