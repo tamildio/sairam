@@ -7,14 +7,18 @@ const sha256 = (value: string) => createHash("sha256").update(value).digest();
 // back when it doesn't, or null when the request may go ahead. With no key configured the
 // API stays closed rather than open.
 export const checkAppKey = (headers: Record<string, string | undefined>) => {
-  const expected = process.env.APP_KEY ?? "";
+  const expected = (process.env.APP_KEY ?? "").trim(); // a stray space or line break is easy to paste
   if (expected.length < MIN_KEY_LENGTH) {
     return {
       statusCode: 500,
-      body: JSON.stringify({ error: `Set APP_KEY (at least ${MIN_KEY_LENGTH} characters) in the Netlify environment variables` }),
+      body: JSON.stringify({
+        error: expected
+          ? `APP_KEY in Netlify is too short (at least ${MIN_KEY_LENGTH} characters)`
+          : "APP_KEY is not reaching this function: set it in Netlify, then deploy again",
+      }),
     };
   }
-  if (!timingSafeEqual(sha256(headers["x-app-key"] ?? ""), sha256(expected))) {
+  if (!timingSafeEqual(sha256((headers["x-app-key"] ?? "").trim()), sha256(expected))) {
     return { statusCode: 401, body: JSON.stringify({ error: "Wrong or missing app key" }) };
   }
   return null;
