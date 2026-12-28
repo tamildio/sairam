@@ -264,3 +264,27 @@ test("a shortfall is shared out exactly, less what was already given", async () 
   assert.ok((await call("split_amount", { round: "2026-09", tenants: four, by: "equal" })).error);
   assert.ok((await call("split_amount", { round: "2026-11", tenants: ["Mani Saranya house"], by: "units" })).error);
 });
+
+test("shortfall money that was asked for but not received stays visible as owed", async () => {
+  novemberRound();
+  const { shown } = await change({ type: "eb_collection", set: { tenant: "Sudhaagar", total: 200, date: "2026-11-01", paid_on: "2026-12-21", how: "Cash" } });
+  assert.equal(shown.after.how, "Cash");
+  const id = ofType("eb_collection")[0].id;
+
+  // It was never received: clearing the date clears how it was paid too.
+  await change({ id, set: { paid_on: null } });
+  assert.equal(ofType("eb_collection")[0].fields.received_date, null);
+  assert.equal(ofType("eb_collection")[0].fields.payment_mode, null);
+
+  const round = JSON.parse((await call("get_eb_rounds")).text).rounds[0];
+  assert.equal(round.extra_collected[0].received, "not received yet");
+  assert.equal(round.difference, 666); // counted as charged, like an unpaid bill
+  const split = JSON.parse((await call("split_amount", { round: "2026-11", tenants: four, by: "equal" })).text);
+  assert.deepEqual([split.shares[1].already_given, split.shares[1].asked_but_not_received], [0, 200]);
+
+  const bill = ofType("receipt").find((r) => r.fields.tenant_name === "Sudhaagar")!;
+  await change({ id: bill.id, set: { note: "₹29 still to come" } });
+  const own = JSON.parse((await call("get_overview")).text).tenants.find((t: Fields) => t.name === "Sudhaagar");
+  assert.equal(own.shortfall_money_not_received[0].amount, 200);
+  assert.equal(own.notes_on_bills[0].note, "₹29 still to come");
+});

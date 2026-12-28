@@ -348,6 +348,14 @@ export const ReceiptDetailView = ({
         receivedDate={receipt.received_date}
         paymentMode={receipt.payment_mode}
       />
+
+      {/* Outside the receipt itself, so it is never part of the picture sent to the tenant. */}
+      {receipt.receipt_no && (
+        <Card className="p-4">
+          <p className="text-sm text-muted-foreground">Your note (not on the tenant's receipt)</p>
+          <p className="mt-1 font-medium whitespace-pre-wrap">{receipt.receipt_no}</p>
+        </Card>
+      )}
       
       <div className="flex justify-center gap-4">
         {(!receipt.received_date || receipt.received_date === '1970-01-01') && (

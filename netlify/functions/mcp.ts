@@ -24,6 +24,8 @@ const INSTRUCTIONS = `Rent and electricity (EB) records of a small family house 
 - "difference" is after the collections already recorded. Part of it can come back by itself, because EB reads the meters some days after the owner; that part is given separately. Say both.
 - To share out a shortfall, use split_amount and never your own sums. Which tenants, and equally or by units, is the owner's choice or a saved rule. If neither says, ask. Do not charge tenants for use that is not theirs.
 - Money a tenant gives towards a shortfall is saved with preview_change as type eb_collection (tenant, total, date in the round it is for, paid_on), never only as a note. If you find such money kept as a note, offer to record it properly and then delete the note.
+- If a tenant was asked for shortfall money but has not given it, save it the same way with paid_on null: the app then shows "Not received yet". When it comes, set paid_on and how. If the record says received but it was not, set paid_on to null. Do not only write that in the note.
+- A bill paid short stays marked paid, with what is still owed in that bill's note (for example "₹29 still to come"). The app shows the note under that bill. Keep it on the bill it belongs to, not on another record. get_overview lists money still to come: tell the owner about it when making the next bills.
 - When the owner says something worth remembering for later, offer to keep it with save_note.
 - ${SHARED_METER.tenant} shares a meter with ${SHARED_METER.subTenant}. For ${SHARED_METER.tenant}, pass what the common meter shows; the tool adjusts it. In anything written for that tenant, use only the reading on the bill. Never mention the common meter or the subtraction.
 - Never answer "I have no tool for that" when a record needs correcting or adding. Anything without its own tool goes through find_records (for the id), preview_change, then save_change after a yes: a bill's date, a reading, the rent, a discount, a payment date, an EB bill. Read out before, after and every warning.
@@ -80,7 +82,7 @@ const describeRound = (r: Round, all: Round[]) => {
     eb_bill_has_come: !r.isPending,
     eb_bills: r.bills.map((b) => ({ main_meter: b.consumerNumber, units: b.unitsConsumed, amount: b.amount, paid_on: b.paidDate })),
     charged_to_tenants: r.monthlyCharges.map((m) => ({ month: m.monthKey, units: m.unitsConsumed, amount: m.amount, tenants: m.tenants })),
-    extra_collected: r.collections.map((c) => ({ id: c.id, tenant: c.tenantName, amount: c.amount, received: c.collectedDate, how: c.method, note: c.note })),
+    extra_collected: r.collections.map((c) => ({ id: c.id, tenant: c.tenantName, amount: c.amount, received: c.collectedDate ?? "not received yet", how: c.method, note: c.note })),
     ...(r.isPending ? { charged_so_far: money(r.totalCharged) } : {
       paid_to_eb: money(r.totalPaid), collected_in_all: money(r.totalCharged),
       difference: money(r.variance), // more than 0: the owner paid it
@@ -151,7 +153,7 @@ const buildServer = () => {
     description: "Tenants, rents, last readings, unpaid bills, advances, main meters and all saved notes. Call this first.",
     annotations: READS,
   }, guarded(async () => {
-    const all = (await rows("OR({record_type}='receipt',{record_type}='advance',{record_type}='note',{record_type}='eb_meter_reading')")).sort(newestFirst);
+    const all = (await rows("OR({record_type}='receipt',{record_type}='advance',{record_type}='note',{record_type}='eb_meter_reading',{record_type}='eb_collection')")).sort(newestFirst);
     const of = (type: string) => all.filter((r) => r.record_type === type);
     const today = todayInIndia();
     const meters = new Map<string, Row>();
@@ -167,6 +169,8 @@ const buildServer = () => {
           last_bill: own[0] && { date: own[0].receipt_date, reading_on_bill: own[0].eb_reading_this_month, units: own[0].units_consumed, total: own[0].total_amount },
           billed_this_month: own.some((r) => monthOf(r.receipt_date) === monthOf(today)),
           not_marked_paid: own.filter((r) => !isPaid(r)).slice(0, 12).map((r) => ({ date: r.receipt_date, total: r.total_amount })),
+          shortfall_money_not_received: of("eb_collection").filter((r) => r.tenant_name === t.name && !isPaid(r)).map((r) => ({ id: r.id, round: monthOf(r.receipt_date), amount: r.total_amount, note: r.receipt_no })),
+          notes_on_bills: own.filter((r) => r.receipt_no).slice(0, 6).map((r) => ({ id: r.id, date: r.receipt_date, note: r.receipt_no })),
         };
       }),
       advances: of("advance").map(asAdvance),
@@ -251,8 +255,10 @@ const buildServer = () => {
     return say({
       round: key, shared_out: whole, by,
       shares: names.map((name, i) => {
-        const given = round.collections.filter((c) => c.tenantName === name).reduce((sum, c) => sum + c.amount, 0);
-        return { tenant: name, units: unitsOf(name), share: shares[i], already_given: given, still_to_give: money(shares[i] - given) };
+        const own = round.collections.filter((c) => c.tenantName === name);
+        const given = own.filter((c) => c.collectedDate).reduce((sum, c) => sum + c.amount, 0);
+        const asked = own.filter((c) => !c.collectedDate).reduce((sum, c) => sum + c.amount, 0);
+        return { tenant: name, units: unitsOf(name), share: shares[i], already_given: given, asked_but_not_received: asked, still_to_give: money(shares[i] - given) };
       }),
       collected_from_others: round.collections.filter((c) => !names.includes(c.tenantName)).map((c) => ({ tenant: c.tenantName, amount: c.amount })),
     });

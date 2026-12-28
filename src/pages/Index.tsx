@@ -537,6 +537,7 @@ const Index = () => {
                             ₹{receipt.total_amount.toFixed(2)}
                           </Badge>
                         </div>
+                        {receipt.receipt_no && <p className="text-sm text-orange-600">Note: {receipt.receipt_no}</p>}
 
                         <div className="grid grid-cols-2 gap-3 text-sm">
                           <div>
@@ -734,9 +735,9 @@ const Index = () => {
                           <div>
                             <p className="font-medium">{c.tenantName}</p>
                             <p className="text-xs text-muted-foreground">
-                              {[c.collectedDate ? format(new Date(c.collectedDate), 'dd MMM yyyy') : null, c.method]
-                                .filter(Boolean)
-                                .join(" • ")}
+                              {c.collectedDate
+                                ? [format(new Date(c.collectedDate), 'dd MMM yyyy'), c.method].filter(Boolean).join(" • ")
+                                : <span className="font-medium text-orange-600">Not received yet</span>}
                             </p>
                             {c.note && <p className="text-xs text-muted-foreground">"{c.note}"</p>}
                           </div>

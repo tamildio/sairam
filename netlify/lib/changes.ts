@@ -71,6 +71,7 @@ const plan = async ({ id, type, set }: Change) => {
     after.date = `${ebRoundKeyFor(String(after.date))}-01`;
     if (!num(after.total)) return { error: "How much was collected? Give it as total." };
     after.eb = after.total;
+    if (!after.paid_on) after.how = null; // not received yet, so there is no way it was paid
   }
   const negative = NAMES.find((n) => typeof after[n] === "number" && (after[n] as number) < 0);
   if (negative) return { error: `${negative} would become ${after[negative]}, which is less than zero.` };
@@ -98,7 +99,7 @@ const plan = async ({ id, type, set }: Change) => {
   if (isCollection) {
     const round = monthOf(String(after.date));
     warnings.push(`This counts towards the EB round billed in ${round}. For another round, give a date in that round.`);
-    if (!after.paid_on) warnings.push("There is no date for when the money was received (paid_on).");
+    if (!after.paid_on) warnings.push("There is no paid_on date, so the app shows this money as not received yet.");
     const same = all.find((r) => r.record_type === "eb_collection" && r.id !== id && r.tenant_name === after.tenant && monthOf(r.receipt_date) === round);
     if (same) {
       warnings.push(`${after.tenant} already has ${rupees(num(same.total_amount))} recorded for this round, received ${same.received_date ?? "on an unknown date"}. Ask whether this is the same money.`);

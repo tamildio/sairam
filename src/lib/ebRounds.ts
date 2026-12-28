@@ -36,7 +36,7 @@ export interface EbCollection {
   roundKey: string; // YYYY-MM bill month it counts towards
   tenantName: string;
   amount: number;
-  collectedDate: string | null;
+  collectedDate: string | null; // null = asked for, not received yet
   method: string | null;
   note: string | null;
 }
@@ -53,7 +53,7 @@ export const ebCollectionsFrom = (
       roundKey: r.receipt_date.slice(0, 7),
       tenantName: r.tenant_name,
       amount: r.total_amount,
-      collectedDate: r.received_date ?? null,
+      collectedDate: r.received_date && r.received_date !== "1970-01-01" ? r.received_date : null,
       method: r.payment_mode ?? null,
       note: r.receipt_no ?? null,
     }));
