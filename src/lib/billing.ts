@@ -44,6 +44,8 @@ export interface Bill {
   rent: number;
   total: number;
   warning: string | null;
+  // Units added (or taken off, if negative) by hand this month, already counted in `units`.
+  adjustment?: number;
 }
 
 export type BillResult = { ok: true; bill: Bill } | { ok: false; error: string };
@@ -66,13 +68,14 @@ export const adjustedReading = (receipts: PastReceipt[], date: string, commonRea
 
 export const calculateBill = (
   receipts: PastReceipt[],
-  { tenant, reading: meterReading, date, subReading, rate = EB_RATE_PER_UNIT }: {
+  { tenant, reading: meterReading, date, subReading, rate = EB_RATE_PER_UNIT, adjustment = 0 }: {
     tenant: string;
     // What the meter shows. For Mani Saranya house that is the common meter.
     reading: number;
     date: string;
     subReading?: number;
     rate?: number;
+    adjustment?: number;
   }
 ): BillResult => {
   const fail = (error: string): BillResult => ({ ok: false, error });
@@ -97,14 +100,19 @@ export const calculateBill = (
     return fail(`${tenant} shares a meter with ${SHARED_METER.subTenant}. Give ${SHARED_METER.subTenant}'s reading too.`);
   }
 
-  const units = reading - lastReading;
-  if (units < 0) {
+  const metered = reading - lastReading;
+  if (metered < 0) {
     return fail(
       shared
-        ? `${tenant}: ${SHARED_METER.subTenant} used ${-units} units more than the common meter moved. ` +
+        ? `${tenant}: ${SHARED_METER.subTenant} used ${-metered} units more than the common meter moved. ` +
             `Check that both readings were taken on the same day.`
         : `${tenant}: ${reading} is lower than the last reading, ${lastReading}. Check the meter.`
     );
+  }
+
+  const units = metered + adjustment;
+  if (!Number.isFinite(units) || units < 0) {
+    return fail(`${tenant}: taking off ${-adjustment} units leaves less than zero (the meter moved ${metered}).`);
   }
 
   const highest = Math.max(0, ...past.slice(0, 6).map((r) => r.units_consumed));
@@ -117,6 +125,7 @@ export const calculateBill = (
     bill: {
       tenant, date, lastReading, reading, units, rate, ebCharges,
       rent: known.rent, total: known.rent + ebCharges, warning,
+      ...(adjustment ? { adjustment } : {}),
     },
   };
 };
