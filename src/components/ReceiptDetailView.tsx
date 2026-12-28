@@ -5,6 +5,7 @@ import { Card } from "@/components/ui/card";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { RentBillPreview } from "@/components/RentBillPreview";
 import { BillData } from "@/components/RentBillForm";
+import { commonMeterFor, SHARED_METER } from "@/lib/billing";
 import { Trash2, Receipt } from "lucide-react";
 
 interface ReceiptRecord {
@@ -35,6 +36,7 @@ interface ReceiptDetailViewProps {
   // Passed in by the parent (which already has the receipts list loaded) so this
   // component doesn't need its own API call.
   receiptsCount?: number | null;
+  receipts?: ReceiptRecord[]; // the loaded bills, to show the owner the common meter behind this one
 }
 
 export const ReceiptDetailView = ({
@@ -43,6 +45,7 @@ export const ReceiptDetailView = ({
   onDelete,
   onRecordPayment,
   receiptsCount = null,
+  receipts = [],
 }: ReceiptDetailViewProps) => {
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
 
@@ -340,6 +343,7 @@ export const ReceiptDetailView = ({
   };
 
   const isPaid = receipt.received_date && receipt.received_date !== '1970-01-01';
+  const commonMeter = commonMeterFor(receipt, receipts.filter((r) => r.record_type === "receipt"));
 
   return (
     <RentBillPreview
@@ -379,6 +383,13 @@ export const ReceiptDetailView = ({
         <Card className="p-4">
           <p className="text-sm text-muted-foreground">Your note (not on the tenant's receipt)</p>
           <p className="mt-1 font-medium whitespace-pre-wrap">{receipt.receipt_no}</p>
+        </Card>
+      )}
+      {commonMeter && (
+        <Card className="p-4">
+          <p className="text-sm text-muted-foreground">Common meter (not on the tenant's receipt)</p>
+          <p className="mt-1 font-medium">{commonMeter.from} → {commonMeter.to}: {commonMeter.units} units</p>
+          <p className="text-sm">{SHARED_METER.subTenant} used {commonMeter.subUnits}, so {commonMeter.left} are left for this bill.</p>
         </Card>
       )}
       {!isPaid && onRecordPayment && (

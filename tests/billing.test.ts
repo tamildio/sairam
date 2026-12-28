@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { calculateBill, type PastReceipt } from "../src/lib/billing.ts";
+import { calculateBill, commonMeterFor, type PastReceipt } from "../src/lib/billing.ts";
 
 const receipt = (tenant_name: string, receipt_date: string, eb_reading_this_month: number, units_consumed: number): PastReceipt =>
   ({ tenant_name, record_type: "receipt", receipt_date, eb_reading_this_month, units_consumed });
@@ -72,4 +72,15 @@ test("lower reading, second bill in a month, older date and unknown tenant are r
 
 test("a misheard reading gets a warning", () => {
   assert.match(bill(past, { tenant: "Sudhaagar", reading: 9516, date }).warning!, /much higher than usual/);
+});
+
+test("the common meter can be read back from the two saved bills", () => {
+  const row = (tenant_name: string, receipt_date: string, eb_reading_last_month: number, eb_reading_this_month: number) =>
+    ({ tenant_name, receipt_date, eb_reading_last_month, eb_reading_this_month });
+  const mani = row("Mani Saranya house", "2026-12-21", 15665, 15673);
+  const maadi = row("Maadi veedu", "2026-12-28", 2777, 2805);
+  assert.deepEqual(commonMeterFor(mani, [maadi, mani]), { from: 15882, to: 15918, units: 36, subUnits: 28, left: 8 });
+  assert.equal(commonMeterFor(mani, [mani]), null); // the other bill isn't there
+  assert.equal(commonMeterFor(maadi, [maadi, mani]), null); // another tenant's bill
+  assert.equal(commonMeterFor(row("Mani Saranya house", "2026-10-13", 15650, 15665), [row("Maadi veedu", "2026-10-13", 2733, 2742)]), null); // made by hand
 });

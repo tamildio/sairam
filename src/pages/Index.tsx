@@ -501,6 +501,7 @@ const Index = () => {
                 </div>
                 <ReceiptDetailView
                   receipt={selectedReceipt}
+                  receipts={receipts}
                   onBack={handleBackToReceipts}
                   onDelete={handleDeleteReceipt}
                   onRecordPayment={handleRecordPayment}

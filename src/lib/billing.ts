@@ -66,6 +66,21 @@ export const adjustedReading = (receipts: PastReceipt[], date: string, commonRea
   return sub === undefined ? null : commonReading - sub + SHARED_METER.offset;
 };
 
+type BillRow = Pick<PastReceipt, "tenant_name" | "receipt_date" | "eb_reading_this_month"> & { eb_reading_last_month: number };
+
+// The way back: what the common meter showed, from the two saved bills of a month. For the owner
+// only. null for other tenants, without the other bill, or for bills made by hand before Dec 2026.
+export const commonMeterFor = (bill: BillRow, receipts: BillRow[]) => {
+  const month = monthOf(bill.receipt_date);
+  if (bill.tenant_name !== SHARED_METER.tenant || month < "2026-12") return null;
+  const sub = receipts.find((r) => r.tenant_name === SHARED_METER.subTenant && monthOf(r.receipt_date) === month);
+  if (!sub) return null;
+  const from = bill.eb_reading_last_month - SHARED_METER.offset + sub.eb_reading_last_month;
+  const to = bill.eb_reading_this_month - SHARED_METER.offset + sub.eb_reading_this_month;
+  const subUnits = sub.eb_reading_this_month - sub.eb_reading_last_month;
+  return { from, to, units: to - from, subUnits, left: to - from - subUnits };
+};
+
 export const calculateBill = (
   receipts: PastReceipt[],
   { tenant, reading: meterReading, date, subReading, rate = EB_RATE_PER_UNIT, adjustment = 0 }: {
