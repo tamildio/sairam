@@ -98,7 +98,10 @@ test("preview saves nothing; save needs the total that was shown", async () => {
   assert.ok((await call("save_bills", { ...input, total_shown: 5000 })).error);
   assert.equal(rows.length, 3);
 
-  assert.equal((await call("save_bills", { ...input, total_shown: 5752 })).error, false);
+  const saved = await call("save_bills", { ...input, total_shown: 5752 });
+  assert.equal(saved.error, false);
+  const links = JSON.parse(saved.text).bills.map((b: Fields) => b.receipt_link);
+  assert.deepEqual(links, ofType("receipt").slice(-2).map((r) => `https://sairamapp.netlify.app/?tab=receipts&receipt=${r.id}`));
   assert.equal(ofType("receipt").length, 5);
   assert.ok((await call("save_bills", { ...input, total_shown: 5752 })).error); // said twice
   assert.equal(ofType("receipt").length, 5);

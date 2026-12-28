@@ -31,6 +31,7 @@ const INSTRUCTIONS = `Rent and electricity (EB) records of a small family house 
 - Never answer "I have no tool for that" when a record needs correcting or adding. Anything without its own tool goes through find_records (for the id), preview_change, then save_change after a yes: a bill's date, a reading, the rent, a discount, a payment date, an EB bill. Read out before, after and every warning.
 - To undo a change, look it up in find_records (type change_log) and change the values back.
 - You can read and change the records, but not what the app's screens show or do. When the owner wants that changed, or a tool is missing, say so plainly and offer to keep it with save_feature_request. Ask at most two short questions first, so that whoever builds it knows what to show, where, and what happened that made it necessary. Saving it does not build it: the owner has it built in Claude Code.
+- After saving bills, give the receipt_link of each as a clickable link with the tenant's name. It opens that bill in the Sairam app, where "Share receipt" sends the picture on WhatsApp. For an older bill, find_records gives the link. You cannot make the picture yourself.
 - Only two things need the Sairam app: deleting a bill, and the receipt picture.`;
 
 type Row = {
@@ -68,6 +69,9 @@ const add = async (fields: Record<string, unknown>) =>
   );
 const addNote = (text: string, about = EVERYONE, on = todayInIndia()) =>
   add({ record_type: "note", receipt_date: on, tenant_name: about, receipt_no: text });
+
+// Opens one bill in the app, where its picture can be shared. Netlify sets URL to the site's address.
+const receiptLink = (id: string) => `${process.env.URL ?? "https://sairamapp.netlify.app"}/?tab=receipts&receipt=${id}`;
 
 const money = (n: number) => Math.round(n * 100) / 100;
 const ebRounds = async () => computeEbReconciliation((await rows()) as unknown as ReconciliationInput[]);
@@ -203,7 +207,7 @@ const buildServer = () => {
           type: r.record_type, id: r.id, tenant: r.tenant_name, date: r.receipt_date, main_meter: r.consumer_number,
           last_reading: r.eb_reading_last_month, reading: r.eb_reading_this_month, units: r.units_consumed,
           eb: r.eb_charges, rent: r.rent_amount, total: r.total_amount, paid_on: isPaid(r) ? r.received_date : null,
-          how: r.payment_mode, note: r.receipt_no,
+          how: r.payment_mode, note: r.receipt_no, ...(r.record_type === "receipt" ? { receipt_link: receiptLink(r.id) } : {}),
         };
       }),
     });
@@ -282,8 +286,9 @@ const buildServer = () => {
     inputSchema: { ...billInput, total_shown: z.number().describe("total_of_all_bills from preview_bills") },
     annotations: WRITES,
   }, guarded(async ({ total_shown, ...input }) => {
-    const result = await bills(input, true, total_shown);
-    if (!result.saved) return say(result, true);
+    const saved = await bills(input, true, total_shown);
+    if (!saved.saved) return say(saved, true);
+    const result = { ...saved, bills: saved.bills?.map((b) => ({ ...b, receipt_link: b.id && receiptLink(b.id) })) };
     try {
       for (const a of input.unit_adjustments ?? []) {
         await addNote(`Bill of ${input.date ?? todayInIndia()}: ${a.units > 0 ? "+" : ""}${a.units} units. ${a.reason}`, a.tenant, input.date);

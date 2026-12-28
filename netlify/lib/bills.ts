@@ -60,7 +60,7 @@ export interface BillRequest {
 }
 
 // `failed` means the records couldn't be reached; a mistake in the readings is just ok: false.
-export type BillReply = { ok: boolean; saved?: boolean; failed?: boolean; message: string; bills?: Bill[] };
+export type BillReply = { ok: boolean; saved?: boolean; failed?: boolean; message: string; bills?: (Bill & { id?: string })[] }; // id once saved
 
 export const makeBills = async ({ readings: input, date, confirm, unitAdjustments = {}, expectedTotal }: BillRequest): Promise<BillReply> => {
   const given = Object.entries(input);
@@ -71,6 +71,7 @@ export const makeBills = async ({ readings: input, date, confirm, unitAdjustment
   if (unused) return { ok: false, message: `${unused} has an adjustment but no reading.` };
 
   const saved: string[] = [];
+  const ids: string[] = [];
   try {
     const receipts = (await listAll("{record_type}='receipt'")) as unknown as Row[];
     const readings = new Map(given.map(([name, value]) => [name, parseReading(value)]));
@@ -93,13 +94,14 @@ export const makeBills = async ({ readings: input, date, confirm, unitAdjustment
     }
 
     for (const b of bills) {
-      await save({
+      const row = await save({
         record_type: "receipt", tenant_name: b.tenant, receipt_date: b.date,
         eb_reading_last_month: b.lastReading, eb_reading_this_month: b.reading, eb_rate_per_unit: b.rate,
         units_consumed: b.units, eb_charges: b.ebCharges, rent_amount: b.rent, total_amount: b.total,
         received_date: null, include_in_eb_used: true,
       });
       saved.push(b.tenant);
+      ids.push(row.id);
     }
     try {
       await updateMonthTotals(monthOf(date));
@@ -107,7 +109,7 @@ export const makeBills = async ({ readings: input, date, confirm, unitAdjustment
       // The bills are safe; the app recalculates "Tenant EB Used" when its EB tab is opened.
       console.error("Error updating the month's EB totals:", error);
     }
-    return { ok: true, saved: true, message: `Saved.\n${bills.map(describe).join("\n")}`, bills };
+    return { ok: true, saved: true, message: `Saved.\n${bills.map(describe).join("\n")}`, bills: bills.map((b, i) => ({ ...b, id: ids[i] })) };
   } catch (error) {
     console.error("makeBills failed:", error);
     const already = saved.length > 0 ? ` Already saved: ${saved.join(", ")}.` : " Nothing was saved.";

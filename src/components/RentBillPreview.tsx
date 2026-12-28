@@ -1,7 +1,7 @@
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { BillData } from "./RentBillForm";
-import { Download } from "lucide-react";
+import { Download, Share2 } from "lucide-react";
 import html2canvas from "html2canvas";
 import { useRef, useState } from "react";
 import { createReceipt } from "@/lib/api";
@@ -13,18 +13,36 @@ interface RentBillPreviewProps {
   onSave?: () => void;
   receivedDate?: string | null;
   paymentMode?: string | null;
+  // The figures on a saved bill. Shown as they are, because units or the total may have been
+  // corrected and then no longer follow from the readings. Also offers the picture to share.
+  saved?: { units: number; ebCharges: number; total: number };
 }
 
-export const RentBillPreview = ({ data, receiptId, onSave, receivedDate, paymentMode }: RentBillPreviewProps) => {
+const canShareFiles = () => {
+  try {
+    return navigator.canShare?.({ files: [new File([], "receipt.png", { type: "image/png" })] }) ?? false;
+  } catch {
+    return false;
+  }
+};
+
+export const RentBillPreview = ({ data, receiptId, onSave, receivedDate, paymentMode, saved }: RentBillPreviewProps) => {
   const billRef = useRef<HTMLDivElement>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [savedReceiptId, setSavedReceiptId] = useState<string | undefined>(receiptId);
-  const unitsConsumed = data.currentMonthReading - data.lastMonthReading;
-  const ebCharges = unitsConsumed * data.ebRatePerUnit;
+  const [isSharing, setIsSharing] = useState(false);
+  const picture = useRef<File | null>(null);
+  const sharesFiles = canShareFiles();
+  const unitsRead = data.currentMonthReading - data.lastMonthReading;
+  const unitsConsumed = saved?.units ?? unitsRead;
+  const unitsAdjusted = Number((unitsConsumed - unitsRead).toFixed(2));
+  const ebCharges = saved?.ebCharges ?? unitsConsumed * data.ebRatePerUnit;
   // Calculate total amount: include EB charges only if includeEbFee is true (default to true for backward compatibility)
-  const totalAmount = (data.includeEbFee !== false) 
+  const sumOfLines = (data.includeEbFee !== false) 
     ? data.rentAmount + ebCharges 
     : data.rentAmount;
+  const totalAmount = saved?.total ?? sumOfLines;
+  const otherAmount = Number((totalAmount - sumOfLines).toFixed(2)); // e.g. a discount
 
   const formatDate = (dateString: string) => {
     const date = new Date(dateString);
@@ -33,6 +51,40 @@ export const RentBillPreview = ({ data, receiptId, onSave, receivedDate, payment
       month: 'long', 
       year: 'numeric' 
     });
+  };
+
+  const makePicture = () => html2canvas(billRef.current!, { scale: 2, backgroundColor: '#ffffff' });
+  const fileName = `receipt-${data.tenantName}-${data.date}.png`;
+
+  // On a phone this opens the share sheet (WhatsApp and so on); elsewhere it downloads the picture.
+  const handleShare = async () => {
+    setIsSharing(true);
+    try {
+      if (!picture.current) {
+        const canvas = await makePicture();
+        const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+        if (!blob) throw new Error("The picture could not be made");
+        picture.current = new File([blob], fileName, { type: "image/png" });
+      }
+      if (sharesFiles) {
+        await navigator.share({ files: [picture.current] });
+      } else {
+        const url = URL.createObjectURL(picture.current);
+        const link = document.createElement('a');
+        link.download = fileName;
+        link.href = url;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      }
+    } catch (error) {
+      const name = error instanceof Error ? error.name : "";
+      if (name === "AbortError") return; // closed the share sheet
+      // iPhone refuses to share when making the picture took too long after the tap. It is ready now.
+      if (name === "NotAllowedError") toast.info("The picture is ready. Tap Share receipt once more.");
+      else toast.error("Could not make the receipt picture");
+    } finally {
+      setIsSharing(false);
+    }
   };
 
   const handleSaveAndDownload = async () => {
@@ -53,13 +105,10 @@ export const RentBillPreview = ({ data, receiptId, onSave, receivedDate, payment
       }
       
       // Download the receipt image
-      const canvas = await html2canvas(billRef.current, {
-        scale: 2,
-        backgroundColor: '#ffffff',
-      });
+      const canvas = await makePicture();
       
       const link = document.createElement('a');
-      link.download = `receipt-${data.tenantName}-${data.date}.png`;
+      link.download = fileName;
       link.href = canvas.toDataURL();
       link.click();
       
@@ -126,6 +175,11 @@ export const RentBillPreview = ({ data, receiptId, onSave, receivedDate, payment
                   <p className="text-sm text-invoice-label">
                     Current Reading: {data.currentMonthReading} units
                   </p>
+                  {unitsAdjusted !== 0 && (
+                    <p className="text-sm text-invoice-label">
+                      Adjustment: {unitsAdjusted > 0 ? "+" : "−"}{Math.abs(unitsAdjusted)} units
+                    </p>
+                  )}
                   {data.includeEbFee !== false ? (
                     <p className="text-sm text-invoice-label">
                       Units Consumed: {unitsConsumed} × ₹{data.ebRatePerUnit.toFixed(2)}
@@ -144,6 +198,12 @@ export const RentBillPreview = ({ data, receiptId, onSave, receivedDate, payment
                   )}
                 </td>
               </tr>
+              {otherAmount !== 0 && (
+                <tr>
+                  <td className="p-3 md:p-4 font-medium">{otherAmount < 0 ? "Discount" : "Other charges"}</td>
+                  <td className="p-3 md:p-4 text-right font-medium">{otherAmount < 0 ? "−" : ""}₹{Math.abs(otherAmount).toFixed(2)}</td>
+                </tr>
+              )}
             </tbody>
             <tfoot className="bg-invoice-total/10 border-t-2 border-invoice-total">
               <tr>
@@ -158,6 +218,13 @@ export const RentBillPreview = ({ data, receiptId, onSave, receivedDate, payment
       </div>
     </Card>
     
+    {saved && (
+      <Button onClick={handleShare} className="w-full" disabled={isSharing}>
+        {sharesFiles ? <Share2 className="mr-2 h-4 w-4" /> : <Download className="mr-2 h-4 w-4" />}
+        {isSharing ? "Making the picture..." : sharesFiles ? "Share receipt" : "Download receipt"}
+      </Button>
+    )}
+
     {onSave && (
       <div className="flex gap-2 justify-center">
         <Button 

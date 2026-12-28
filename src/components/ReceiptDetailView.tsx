@@ -325,11 +325,9 @@ export const ReceiptDetailView = ({
     );
   }
 
-  // Calculate if EB charges were included in the total
-  // If total_amount equals rent_amount, EB charges were excluded
-  // If total_amount equals rent_amount + eb_charges, EB charges were included
-  const expectedTotalWithEb = receipt.rent_amount + receipt.eb_charges;
-  const includeEbFee = Math.abs(receipt.total_amount - expectedTotalWithEb) < 0.01; // Use small epsilon for float comparison
+  // A total equal to the rent means the EB charges were left out. Any other total includes them,
+  // even when it is not rent + EB, as after a discount.
+  const includeEbFee = receipt.eb_charges === 0 || Math.abs(receipt.total_amount - receipt.rent_amount) >= 0.01;
 
   const billData: BillData = {
     date: receipt.receipt_date,
@@ -347,6 +345,8 @@ export const ReceiptDetailView = ({
         data={billData} 
         receivedDate={receipt.received_date}
         paymentMode={receipt.payment_mode}
+        saved={{ units: receipt.units_consumed, ebCharges: receipt.eb_charges, total: receipt.total_amount }}
+        key={`${receipt.id}-${receipt.received_date}-${receipt.total_amount}`} // a changed bill needs a new picture
       />
 
       {/* Outside the receipt itself, so it is never part of the picture sent to the tenant. */}
