@@ -24,14 +24,16 @@ import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
-import { RECENT_RECEIPT_MONTHS, fetchRecentTenantReceipts, fetchRecentEbRecords, fetchReceiptById, monthsAgoStart, updateReceipt, deleteReceipt, computeEbReconciliation, computeEbRunningBalance, meterReadingsFrom, ebRoundKeyFor, ebRoundFormData, saveEbRound, monthlyMeterLog, createEbCollection, EbCollection, EbMeterReading, EbReadingChange, EbBillChange, EbRoundBill } from "@/lib/api";
+import { OutstandingCard } from "@/components/OutstandingCard";
+import type { TenantOwes } from "@/lib/outstanding";
+import { RECENT_RECEIPT_MONTHS, fetchOutstanding, fetchRecentTenantReceipts, fetchRecentEbRecords, fetchReceiptById, monthsAgoStart, updateReceipt, deleteReceipt, computeEbReconciliation, computeEbRunningBalance, meterReadingsFrom, ebRoundKeyFor, ebRoundFormData, saveEbRound, monthlyMeterLog, createEbCollection, EbCollection, EbMeterReading, EbReadingChange, EbBillChange, EbRoundBill } from "@/lib/api";
 import { format } from "date-fns";
 
 interface ReceiptRecord {
   id: string;
   receipt_date: string;
   tenant_name: string;
-  record_type: "receipt" | "eb_bill_paid" | "eb_bill_aggregate" | "eb_used_aggregate" | "eb_meter_reading" | "eb_collection" | "advance";
+  record_type: "receipt" | "eb_bill_paid" | "eb_bill_aggregate" | "eb_used_aggregate" | "eb_meter_reading" | "eb_collection" | "advance" | "balance_due";
   eb_reading_last_month: number;
   eb_reading_this_month: number;
   eb_rate_per_unit: number;
@@ -96,6 +98,7 @@ const Index = () => {
   const [receiptsMonths, setReceiptsMonths] = useState(RECEIPTS_MONTHS_STEP);
   const [receiptsHasMore, setReceiptsHasMore] = useState(true);
   const [receiptsVisibleMonths, setReceiptsVisibleMonths] = useState(1); // Receipts tab starts with one month
+  const [owed, setOwed] = useState<TenantOwes[] | null>(null); // null = could not be loaded
   const [ebRecords, setEbRecords] = useState<ReceiptRecord[]>([]);
   const [ebMonths, setEbMonths] = useState(() => ebMonthsFor(selectedEbRoundKey));
   const [ebHasMore, setEbHasMore] = useState(true);
@@ -147,6 +150,12 @@ const Index = () => {
     return receipts.filter((r) => r.record_type === "receipt" && visible.has(r.receipt_date.slice(0, 7)));
   }, [receipts, receiptMonthKeys, receiptsVisibleMonths]);
 
+  // A bill opened from "Still to collect" can be older than the loaded months.
+  useEffect(() => {
+    if (!openReceiptId || loading || receipts.some((r) => r.id === openReceiptId) || olderReceipt?.id === openReceiptId) return;
+    fetchReceiptById(openReceiptId).then(setOlderReceipt).catch(() => toast.error("Failed to load the bill"));
+  }, [openReceiptId, loading, receipts, olderReceipt]);
+
   const selectedReceipt = openReceiptId
     ? receipts.find((r) => r.id === openReceiptId) ?? (olderReceipt?.id === openReceiptId ? olderReceipt : null)
     : null;
@@ -195,8 +204,12 @@ const Index = () => {
   const loadReceipts = async () => {
     setLoading(true);
     try {
-      const recent = await fetchRecentTenantReceipts(receiptsMonths);
+      const [recent, stillOwed] = await Promise.all([
+        fetchRecentTenantReceipts(receiptsMonths),
+        fetchOutstanding().catch(() => null), // the bills still show if only this fails
+      ]);
       setReceipts(recent);
+      setOwed(stillOwed);
       if (openReceiptId && !recent.some((r) => r.id === openReceiptId)) {
         setOlderReceipt(await fetchReceiptById(openReceiptId));
       }
@@ -495,6 +508,13 @@ const Index = () => {
               </div>
             ) : (
               <div className="space-y-4">
+                {!loading && (
+                  <OutstandingCard
+                    owed={owed}
+                    onOpenBill={(id) => setParams({ tab: "receipts", receipt: id })}
+                    onReceived={handleRecordPayment}
+                  />
+                )}
                 {loading ? (
                   <Card className="p-6">
                     <div className="text-center py-8">

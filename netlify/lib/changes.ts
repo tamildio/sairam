@@ -9,7 +9,7 @@ import { monthOf, SHARED_METER, TENANTS } from "../../src/lib/billing.ts";
 // preview's `check`. The check stops matching if the record or the change is different by then.
 // Every save first writes what the record looked like to a "change_log" row.
 
-export const CHANGEABLE = ["receipt", "advance", "note", "eb_bill_paid", "eb_meter_reading", "eb_collection"] as const;
+export const CHANGEABLE = ["receipt", "advance", "note", "eb_bill_paid", "eb_meter_reading", "eb_collection", "balance_due"] as const;
 type RecordType = (typeof CHANGEABLE)[number];
 
 // The names Claude uses, and the Airtable field behind each.
@@ -73,6 +73,10 @@ const plan = async ({ id, type, set }: Change) => {
     after.eb = after.total;
     if (!after.paid_on) after.how = null; // not received yet, so there is no way it was paid
   }
+  if (recordType === "balance_due") {
+    if (!row && !num(after.total)) return { error: "How much is still owed? Give it as total." };
+    if (!after.paid_on) after.how = null;
+  }
   const negative = NAMES.find((n) => typeof after[n] === "number" && (after[n] as number) < 0);
   if (negative) return { error: `${negative} would become ${after[negative]}, which is less than zero.` };
   const changed = NAMES.filter((n) => after[n] !== before[n]);
@@ -105,7 +109,14 @@ const plan = async ({ id, type, set }: Change) => {
       warnings.push(`${after.tenant} already has ${rupees(num(same.total_amount))} recorded for this round, received ${same.received_date ?? "on an unknown date"}. Ask whether this is the same money.`);
     }
   }
-  if ((isBill || isCollection) && !TENANTS.some((t) => t.name === after.tenant)) {
+  if (recordType === "balance_due" && !after.paid_on) {
+    const same = all.find((r) => r.record_type === "balance_due" && r.id !== id && r.tenant_name === after.tenant && !r.received_date);
+    if (same) warnings.push(`${after.tenant} already has ${rupees(num(same.total_amount))} still to pay for ${monthOf(same.receipt_date)}. Ask whether this is the same money.`);
+    const bill = all.find((r) => r.record_type === "receipt" && r.tenant_name === after.tenant && monthOf(r.receipt_date) === monthOf(String(after.date)));
+    if (!bill) warnings.push(`${after.tenant} has no bill in ${monthOf(String(after.date))}. Use the date of the bill that was paid short.`);
+    else if (!bill.received_date || bill.received_date === "1970-01-01") warnings.push("That bill is not marked paid, so its whole amount already counts as owed. Mark the bill paid too, or this is counted twice.");
+  }
+  if ((isBill || isCollection || recordType === "balance_due") && !TENANTS.some((t) => t.name === after.tenant)) {
     warnings.push(`"${after.tenant}" is not one of the current tenants: ${TENANTS.map((t) => t.name).join(", ")}.`);
   }
 

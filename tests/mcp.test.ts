@@ -146,7 +146,7 @@ test("advances and notes are kept, shown later, and not doubled", async () => {
   const seen = JSON.parse((await call("get_overview")).text);
   assert.equal(seen.advances.length, 1);
   assert.equal(seen.notes[0].text, "பாட்டி வீட்டுக்கு ஜனவரியில வாடகை மாறும்");
-  assert.deepEqual(seen.tenants[2].not_marked_paid, [{ date: "2026-11-23", total: 4515 }]);
+  assert.deepEqual(seen.still_to_collect.find((o: Fields) => o.tenant === "Sudhaagar").for.map((i: Fields) => [i.date, i.amount]), [["2026-11-23", 4515]]);
   assert.equal(JSON.parse((await call("find_records", { types: ["advance"], tenant: "Sudhaagar" })).text).records[0].amount, 20000);
 });
 
@@ -287,8 +287,9 @@ test("shortfall money that was asked for but not received stays visible as owed"
 
   const bill = ofType("receipt").find((r) => r.fields.tenant_name === "Sudhaagar")!;
   await change({ id: bill.id, set: { note: "₹29 still to come" } });
-  const own = JSON.parse((await call("get_overview")).text).tenants.find((t: Fields) => t.name === "Sudhaagar");
-  assert.equal(own.shortfall_money_not_received[0].amount, 200);
+  const seen = JSON.parse((await call("get_overview")).text);
+  const own = seen.tenants.find((t: Fields) => t.name === "Sudhaagar");
+  assert.equal(seen.still_to_collect.find((o: Fields) => o.tenant === "Sudhaagar").for.find((i: Fields) => i.type === "eb_collection").amount, 200);
   assert.equal(own.notes_on_bills[0].note, "₹29 still to come");
 });
 
@@ -307,8 +308,25 @@ test("a wish for the app is kept, found again, and can be taken back", async () 
 
 test("the overview says whether the last bill is paid, and links to it", async () => {
   const { id } = full({ received_date: "2026-12-21", payment_mode: "kvb-amma" });
-  const own = JSON.parse((await call("get_overview")).text).tenants.find((t: Fields) => t.name === "Sudhaagar");
+  const seen = JSON.parse((await call("get_overview")).text);
+  const own = seen.tenants.find((t: Fields) => t.name === "Sudhaagar");
   assert.equal(own.last_bill.paid_on, "2026-12-21");
   assert.equal(own.last_bill.receipt_link, `https://sairamapp.netlify.app/?tab=receipts&receipt=${id}`);
-  assert.deepEqual(own.not_marked_paid.map((b: Fields) => b.date), ["2026-11-23"]); // only the older one
+  assert.deepEqual(seen.still_to_collect.find((o: Fields) => o.tenant === "Sudhaagar").for.map((i: Fields) => i.date), ["2026-11-23"]); // only the older one
+});
+
+test("the rest of a bill paid short is owed until it comes", async () => {
+  full({ received_date: "2026-12-21" });
+  const owes = async () => JSON.parse((await call("get_overview")).text).still_to_collect.find((o: Fields) => o.tenant === "Sudhaagar");
+  const before = (await owes()).total;
+  await change({ type: "balance_due", set: { tenant: "Sudhaagar", date: "2026-12-27", total: 29, paid_on: null, note: "Gave 4493 of 4522" } });
+  assert.equal((await owes()).total, before + 29);
+
+  const again = JSON.parse((await call("preview_change", { type: "balance_due", set: { tenant: "Sudhaagar", date: "2026-12-27", total: 29 } })).text);
+  assert.match(again.warnings.join(), /same money/);
+  const unpaidBill = JSON.parse((await call("preview_change", { type: "balance_due", set: { tenant: "Sudhaagar", date: "2026-11-23", total: 29 } })).text);
+  assert.match(unpaidBill.warnings.join(), /counted twice/);
+
+  await change({ id: ofType("balance_due")[0].id, set: { paid_on: "2026-12-28", how: "Cash" } });
+  assert.equal((await owes()).total, before);
 });

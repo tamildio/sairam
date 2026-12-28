@@ -6,6 +6,7 @@ import { checkAppKey } from "../lib/auth.ts";
 import { makeBills, rupees, todayInIndia } from "../lib/bills.ts";
 import { CHANGEABLE, previewChange, saveChange } from "../lib/changes.ts";
 import { computeEbReconciliation, computeEbRunningBalance, ebRoundKeyFor, prevMonthKeyOf, type ReconciliationInput } from "../../src/lib/ebRounds.ts";
+import { isPaid, whoOwes } from "../../src/lib/outstanding.ts";
 import { EB_RATE_PER_UNIT, monthOf, SHARED_METER, TENANTS } from "../../src/lib/billing.ts";
 
 // Lets the Claude app work with the rent records: a remote MCP server ("custom connector").
@@ -25,7 +26,8 @@ const INSTRUCTIONS = `Rent and electricity (EB) records of a small family house 
 - To share out a shortfall, use split_amount and never your own sums. Which tenants, and equally or by units, is the owner's choice or a saved rule. If neither says, ask. Do not charge tenants for use that is not theirs.
 - Money a tenant gives towards a shortfall is saved with preview_change as type eb_collection (tenant, total, date in the round it is for, paid_on), never only as a note. If you find such money kept as a note, offer to record it properly and then delete the note.
 - If a tenant was asked for shortfall money but has not given it, save it the same way with paid_on null: the app then shows "Not received yet". When it comes, set paid_on and how. If the record says received but it was not, set paid_on to null. Do not only write that in the note.
-- A bill paid short stays marked paid, with what is still owed in that bill's note (for example "₹29 still to come"). The app shows the note under that bill. Keep it on the bill it belongs to, not on another record. get_overview lists money still to come: tell the owner about it when making the next bills.
+- A bill paid short stays marked paid. Save what is left with preview_change as type balance_due: tenant, total (only the part still owed), date of that bill, paid_on null, and a short note. Not only as a note: the app cannot add up a note. When the rest comes, set paid_on and how on that record. If a bill's note says money is still owed and there is no balance_due for it, offer to record it.
+- "Who still has to pay?" is still_to_collect in get_overview: unpaid bills, shortfall money asked for, and balances. It is the same list and the same sums as "Still to collect" on the app's Receipts screen. Use its totals, never your own sums. Tell the owner about it when making the next bills. A bill that was paid but never marked is also in it: ask, then use mark_paid.
 - When the owner says something worth remembering for later, offer to keep it with save_note.
 - ${SHARED_METER.tenant} shares a meter with ${SHARED_METER.subTenant}. For ${SHARED_METER.tenant}, pass what the common meter shows; the tool adjusts it. In anything written for that tenant, use only the reading on the bill. Never mention the common meter or the subtraction.
 - Never answer "I have no tool for that" when a record needs correcting or adding. Anything without its own tool goes through find_records (for the id), preview_change, then save_change after a yes: a bill's date, a reading, the rent, a discount, a payment date, an EB bill. Read out before, after and every warning.
@@ -41,13 +43,12 @@ type Row = {
 };
 
 const TENANT_NAMES = TENANTS.map((t) => t.name) as [string, ...string[]];
-const RECORD_TYPES = ["receipt", "advance", "note", "eb_bill_paid", "eb_meter_reading", "eb_collection", "change_log", "feature_request"] as const;
+const RECORD_TYPES = ["receipt", "advance", "note", "eb_bill_paid", "eb_meter_reading", "eb_collection", "balance_due", "change_log", "feature_request"] as const;
 const tenant = z.enum(TENANT_NAMES);
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((d) => new Date(`${d}T00:00:00Z`).toJSON()?.startsWith(d), "Not a real date");
 const EVERYONE = "Everyone";
 
 const rows = async (filter?: string) => (await listAll(filter)) as unknown as Row[];
-const isPaid = (r: Row) => Boolean(r.received_date) && r.received_date !== "1970-01-01"; // the app's own rule
 const newestFirst = (a: Row, b: Row) => b.receipt_date.localeCompare(a.receipt_date);
 
 const asNote = (r: Row) => ({ id: r.id, date: r.receipt_date, about: r.tenant_name, text: r.receipt_no });
@@ -155,12 +156,13 @@ const buildServer = () => {
 
   server.registerTool("get_overview", {
     title: "See the current state",
-    description: "Tenants, rents, last readings, unpaid bills, advances, main meters and all saved notes. Call this first.",
+    description: "Tenants, rents, last readings, who still has to pay what, advances, main meters and all saved notes. Call this first.",
     annotations: READS,
   }, guarded(async () => {
-    const all = (await rows("OR({record_type}='receipt',{record_type}='advance',{record_type}='note',{record_type}='eb_meter_reading',{record_type}='eb_collection')")).sort(newestFirst);
+    const all = (await rows("OR({record_type}='receipt',{record_type}='advance',{record_type}='note',{record_type}='eb_meter_reading',{record_type}='eb_collection',{record_type}='balance_due')")).sort(newestFirst);
     const of = (type: string) => all.filter((r) => r.record_type === type);
     const today = todayInIndia();
+    const owed = whoOwes(all);
     const meters = new Map<string, Row>();
     for (const r of of("eb_meter_reading")) if (r.consumer_number && !meters.has(r.consumer_number)) meters.set(r.consumer_number, r);
     return say({
@@ -174,11 +176,10 @@ const buildServer = () => {
           last_bill: own[0] && { date: own[0].receipt_date, reading_on_bill: own[0].eb_reading_this_month, units: own[0].units_consumed, total: own[0].total_amount,
             paid_on: isPaid(own[0]) ? own[0].received_date : null, how: own[0].payment_mode, note: own[0].receipt_no, receipt_link: receiptLink(own[0].id) },
           billed_this_month: own.some((r) => monthOf(r.receipt_date) === monthOf(today)),
-          not_marked_paid: own.filter((r) => !isPaid(r)).slice(0, 12).map((r) => ({ date: r.receipt_date, total: r.total_amount })),
-          shortfall_money_not_received: of("eb_collection").filter((r) => r.tenant_name === t.name && !isPaid(r)).map((r) => ({ id: r.id, round: monthOf(r.receipt_date), amount: r.total_amount, note: r.receipt_no })),
           notes_on_bills: own.filter((r) => r.receipt_no).slice(0, 6).map((r) => ({ id: r.id, date: r.receipt_date, note: r.receipt_no })),
         };
       }),
+      still_to_collect: owed.map((o) => ({ tenant: o.tenant, total: o.total, for: o.items.map((i) => ({ id: i.id, type: i.kind, date: i.date, amount: i.amount, note: i.note })) })),
       advances: of("advance").map(asAdvance),
       main_meters: [...meters].map(([number, r]) => ({ number, reading: r.eb_reading_this_month, date: r.receipt_date })),
     });
@@ -186,7 +187,7 @@ const buildServer = () => {
 
   server.registerTool("find_records", {
     title: "Look up old records",
-    description: "Past bills, advances, notes, EB payments, main meter readings, EB shortfall collections, feature requests and the log of corrections. Newest first. Gives the id that preview_change needs.",
+    description: "Past bills, advances, notes, EB payments, main meter readings, EB shortfall collections, balances of bills paid short, feature requests and the log of corrections. Newest first. Gives the id that preview_change needs.",
     inputSchema: {
       types: z.array(z.enum(RECORD_TYPES)).min(1),
       tenant: z.string().optional().describe("Exact name. Leave out for everyone."),

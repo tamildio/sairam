@@ -1,3 +1,4 @@
+import { OWED_TYPES, whoOwes } from "./outstanding";
 import {
   listAllReceipts,
   listReceipts,
@@ -47,7 +48,7 @@ const includedInEbUsed = (receipt: Pick<ReceiptRecord, "include_in_eb_used">) =>
 
 export const fetchReceipts = async (limit?: number, tenant_name?: string) => {
   // Advances, notes and the change log share the table but aren't bills.
-  let receipts = (await listAllReceipts()).filter((r) => !["advance", "note", "change_log", "feature_request"].includes(r.record_type));
+  let receipts = (await listAllReceipts()).filter((r) => !["advance", "balance_due", "note", "change_log", "feature_request"].includes(r.record_type));
 
   if (tenant_name) {
     receipts = receipts.filter((r) => r.tenant_name === tenant_name);
@@ -66,6 +67,9 @@ export const fetchRecentTenantReceipts = async (months: number) => {
   const receipts = await listReceipts({ types: ["receipt"], since: monthsAgoStart(months - 1) });
   return receipts.sort((a, b) => b.receipt_date.localeCompare(a.receipt_date));
 };
+
+// Everything tenants still have to pay, however old.
+export const fetchOutstanding = async () => whoOwes(await listReceipts({ types: [...OWED_TYPES], unpaid: true }));
 
 // The tenant's most recent receipt (for pre-filling "last month's reading").
 // Reads the same recent-receipts window the Receipts tab loads, so one request covers every

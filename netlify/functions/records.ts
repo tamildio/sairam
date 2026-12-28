@@ -4,12 +4,13 @@ import { checkAppKey } from "../lib/auth.ts";
 
 // Thin proxy in front of a single Airtable table. Keeps the Personal Access
 // Token server-side; the browser only ever talks to this function.
-const RECORD_TYPES = ["receipt", "eb_bill_paid", "eb_bill_aggregate", "eb_used_aggregate", "eb_meter_reading", "eb_collection", "advance", "feature_request"];
+const RECORD_TYPES = ["receipt", "eb_bill_paid", "eb_bill_aggregate", "eb_used_aggregate", "eb_meter_reading", "eb_collection", "advance", "feature_request", "balance_due"];
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 // Optional server-side narrowing so the browser doesn't have to download (and
 // Airtable doesn't have to paginate through) the whole table:
 //   types=receipt,eb_bill_paid   since=YYYY-MM-DD   until=YYYY-MM-DD (both inclusive, on receipt_date)
+//   unpaid=1 (no received date; 1970-01-01 is how old rows say the same)
 const buildFilter = (params: Record<string, string | undefined>) => {
   const clauses: string[] = [];
 
@@ -26,6 +27,10 @@ const buildFilter = (params: Record<string, string | undefined>) => {
   }
   if (params.until && ISO_DATE.test(params.until)) {
     clauses.push(`NOT(IS_AFTER({receipt_date},'${params.until}'))`);
+  }
+
+  if (params.unpaid) {
+    clauses.push("IF({received_date},IS_BEFORE({received_date},'1971-01-01'),TRUE())");
   }
 
   return clauses.length > 0 ? `AND(${clauses.join(",")})` : undefined;
