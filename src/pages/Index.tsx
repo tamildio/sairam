@@ -26,7 +26,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
 import { OutstandingCard } from "@/components/OutstandingCard";
 import type { TenantOwes } from "@/lib/outstanding";
-import { RECENT_RECEIPT_MONTHS, fetchOutstanding, fetchRecentTenantReceipts, fetchRecentEbRecords, fetchReceiptById, monthsAgoStart, updateReceipt, deleteReceipt, computeEbReconciliation, computeEbRunningBalance, meterReadingsFrom, ebRoundKeyFor, ebRoundFormData, saveEbRound, monthlyMeterLog, createEbCollection, EbCollection, EbMeterReading, EbReadingChange, EbBillChange, EbRoundBill } from "@/lib/api";
+import { EB_CONSUMER_NUMBERS, RECENT_RECEIPT_MONTHS, fetchOutstanding, fetchRecentTenantReceipts, fetchRecentEbRecords, fetchReceiptById, monthsAgoStart, updateReceipt, deleteReceipt, computeEbReconciliation, computeEbRunningBalance, meterReadingsFrom, ebRoundKeyFor, ebRoundFormData, saveEbRound, monthlyMeterLog, createEbCollection, EbCollection, EbMeterReading, EbReadingChange, EbBillChange, EbRoundBill } from "@/lib/api";
 import { format } from "date-fns";
 
 interface ReceiptRecord {
@@ -48,9 +48,6 @@ interface ReceiptRecord {
   receipt_no?: string | null;
   created_at: string;
 }
-
-// The 3 fixed EB service connections for the house - not user-editable.
-const EB_CONSUMER_NUMBERS = ["09270003185", "092700031893", "09270003636"];
 
 const TABS = ["generate", "receipts", "eb"];
 const EB_MONTHS_STEP = 8; // ~4 bi-monthly reconciliation rounds

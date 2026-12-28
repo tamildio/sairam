@@ -9,8 +9,8 @@ import {
   ReceiptData,
   ReceiptRecord,
 } from "./airtable";
-import { ebReadingOnBill, meterReadingsFrom, prevMonthKeyOf } from "./ebRounds";
-import type { EbCollection, EbMeterReading, EbRoundBill, ReconciliationInput } from "./ebRounds";
+import { ebBillFields, ebReadingOnBill, meterReadingFields, meterReadingsFrom, newEbBillFields, prevMonthKeyOf } from "./ebRounds";
+import type { EbBillChange, EbCollection, EbMeterReading, EbReadingChange, EbRoundBill, ReconciliationInput } from "./ebRounds";
 export * from "./ebRounds";
 
 const isRealReceipt = (r: Pick<ReceiptRecord, "record_type">) => r.record_type === "receipt";
@@ -153,17 +153,7 @@ export const updateEbBill = async (
   id: string,
   bill: { recordedDate: string; paidDate: string; unitsConsumed: number; amount: number; ebReading: number | null }
 ) =>
-  patchReceipt(id, {
-    receipt_date: bill.recordedDate,
-    received_date: bill.paidDate,
-    units_consumed: bill.unitsConsumed,
-    eb_rate_per_unit: bill.unitsConsumed > 0 ? bill.amount / bill.unitsConsumed : 0,
-    eb_charges: bill.amount,
-    total_amount: bill.amount,
-    // Same storage as when the bill was recorded: EB's reading and the one before it, or 0 / units.
-    eb_reading_last_month: bill.ebReading !== null ? bill.ebReading - bill.unitsConsumed : 0,
-    eb_reading_this_month: bill.ebReading !== null ? bill.ebReading : bill.unitsConsumed,
-  });
+  patchReceipt(id, ebBillFields(bill));
 
 export const deleteReceipt = async (id: string) => {
   const receiptToDelete = await getReceiptById(id);
@@ -453,95 +443,6 @@ export const monthlyMeterLog = (
   });
 };
 
-// ---- One form for a whole EB round ----------------------------------------
-// EB reads its meters every two months (bills land in odd months); you read them
-// every month, so a round holds two of your readings: one in the month before the
-// bill and one in the bill month.
-
-export const ebRoundMonths = (roundKey: string) => {
-  const [year, month] = roundKey.split("-").map(Number);
-  return { firstKey: prevMonthKeyOf(year, month), billKey: roundKey };
-};
-
-export interface EbRoundFormMeter {
-  consumerNumber: string;
-  firstReading: EbMeterReading | null; // your reading in the round's first month
-  billReading: EbMeterReading | null; // your reading in the bill month
-  bill: EbRoundBill | null;
-  lastEbReading: number | null; // EB's reading on the previous bill, to work out units
-}
-
-// Everything already saved for a round, ready to fill the form.
-export const ebRoundFormData = (records: ReconciliationInput[], roundKey: string, consumerNumbers: string[]): EbRoundFormMeter[] => {
-  const { firstKey, billKey } = ebRoundMonths(roundKey);
-  const readings = meterReadingsFrom(records);
-  const lastIn = (n: string, key: string) =>
-    readings.filter((m) => m.consumerNumber === n && m.date.slice(0, 7) === key).pop() ?? null;
-  const bills = records
-    .filter((r) => r.record_type === "eb_bill_paid")
-    .sort((a, b) => a.receipt_date.localeCompare(b.receipt_date));
-
-  return consumerNumbers.map((n) => {
-    const mine = bills.filter((b) => b.consumer_number === n);
-    const bill = mine.find((b) => b.receipt_date.slice(0, 7) === billKey) ?? null;
-    const previous = mine.filter((b) => b.receipt_date.slice(0, 7) < billKey).pop();
-    return {
-      consumerNumber: n,
-      firstReading: lastIn(n, firstKey),
-      billReading: lastIn(n, billKey),
-      bill: bill
-        ? {
-            id: bill.id,
-            consumerNumber: n,
-            amount: bill.total_amount,
-            unitsConsumed: bill.units_consumed,
-            receiptNo: bill.receipt_no ?? null,
-            paidDate: bill.received_date ?? null,
-            recordedDate: bill.receipt_date,
-            ebReading: ebReadingOnBill(bill),
-          }
-        : null,
-      // Only the bill right before this round counts: an older reading would give wrong units.
-      lastEbReading: previous ? ebReadingOnBill(previous) : null,
-    };
-  });
-};
-
-export interface EbReadingChange {
-  consumerNumber: string;
-  existing: EbMeterReading | null;
-  date: string;
-  reading: number | null; // null = leave empty (removes an existing reading)
-  previousReading: number | null; // your reading before this one, kept on the row for reference
-}
-
-export interface EbBillChange {
-  consumerNumber: string;
-  existingId: string | null;
-  recordedDate: string; // EB's reading date
-  paidDate: string;
-  unitsConsumed: number;
-  amount: number;
-  ebReading: number | null;
-}
-
-const meterReadingFields = (c: EbReadingChange, reading: number): Partial<ReceiptData> => ({
-  receipt_date: c.date,
-  tenant_name: `EB meter ${c.consumerNumber}`,
-  record_type: "eb_meter_reading",
-  eb_reading_last_month: c.previousReading ?? 0,
-  eb_reading_this_month: reading,
-  units_consumed: c.previousReading !== null ? reading - c.previousReading : 0,
-  eb_rate_per_unit: 0,
-  eb_charges: 0,
-  rent_amount: 0,
-  total_amount: 0,
-  received_date: null,
-  payment_mode: "meter_reading",
-  include_in_eb_used: false,
-  consumer_number: c.consumerNumber,
-});
-
 // Saves the whole round: your readings (added, changed or cleared) and the EB bills
 // (added or changed). Bills are never removed here - "Mark unpaid" does that.
 export const saveEbRound = async (readings: EbReadingChange[], bills: EbBillChange[]) => {
@@ -567,21 +468,7 @@ export const saveEbRound = async (readings: EbReadingChange[], bills: EbBillChan
     if (b.existingId) {
       await updateEbBill(b.existingId, fields);
     } else {
-      await insertReceipt({
-        receipt_date: b.recordedDate,
-        tenant_name: "EB bill paid",
-        record_type: "eb_bill_paid",
-        eb_reading_last_month: b.ebReading !== null ? b.ebReading - b.unitsConsumed : 0,
-        eb_reading_this_month: b.ebReading !== null ? b.ebReading : b.unitsConsumed,
-        units_consumed: b.unitsConsumed,
-        eb_rate_per_unit: b.unitsConsumed > 0 ? b.amount / b.unitsConsumed : 0,
-        eb_charges: b.amount,
-        rent_amount: 0,
-        total_amount: b.amount,
-        received_date: b.paidDate,
-        payment_mode: "manual",
-        consumer_number: b.consumerNumber,
-      });
+      await insertReceipt(newEbBillFields(b));
     }
     changed++;
   }

@@ -21,7 +21,10 @@ globalThis.fetch = (async (url: string, init: RequestInit = {}) => {
   const respond = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
   if (airtableDown) return respond({ error: { message: "down" } }, 503);
   const id = u.pathname.split("/")[4];
-  if (init.method === "POST") return respond(add(JSON.parse(init.body as string).fields));
+  if (init.method === "POST") {
+    const body = JSON.parse(init.body as string);
+    return respond(body.records ? { records: body.records.map((r: { fields: Fields }) => add(r.fields)) } : add(body.fields));
+  }
   if (init.method === "PATCH") {
     const row = rows.find((r) => r.id === id)!;
     Object.assign(row.fields, JSON.parse(init.body as string).fields);
@@ -85,7 +88,7 @@ test("without the right key nothing opens", async () => {
 test("every tool has a title, and only reading tools skip Claude's question", async () => {
   const { tools } = await (await connect()).listTools();
   assert.ok(tools.every((t) => t.title && t.description));
-  assert.deepEqual(tools.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name), ["get_overview", "find_records", "get_eb_rounds", "split_amount", "preview_bills", "preview_change"]);
+  assert.deepEqual(tools.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name), ["get_overview", "find_records", "get_eb_rounds", "preview_eb_round", "split_amount", "preview_bills", "preview_change"]);
   assert.ok(tools.filter((t) => !t.annotations?.readOnlyHint).every((t) => t.annotations?.destructiveHint));
 });
 
@@ -347,4 +350,44 @@ test("the preview explains the shared meter, so the right figure is not taken fo
   assert.match(alone.shared_meter, /15918 - 2805/);
   const other = JSON.parse((await call("preview_bills", { readings: [{ tenant: "Maadi veedu", reading: 2900 }], date: "2027-01-20" })).text);
   assert.equal(other.shared_meter, undefined);
+});
+
+test("an EB round is checked, shown and saved in one go", async () => {
+  rows = [];
+  const old = (consumer_number: string, units_consumed: number, reading: number) =>
+    add({ record_type: "eb_bill_paid", consumer_number, receipt_date: "2026-11-25", received_date: "2026-12-05", units_consumed, total_amount: 3000, eb_reading_last_month: reading - units_consumed, eb_reading_this_month: reading });
+  old("09270003185", 635, 26978); old("092700031893", 314, 5670); old("09270003636", 623, 16602);
+  add({ record_type: "eb_meter_reading", consumer_number: "09270003185", receipt_date: "2026-12-21", eb_reading_this_month: 27246 });
+  add({ record_type: "eb_used_aggregate", receipt_date: "2026-12-01", units_consumed: 446, total_amount: 3122 });
+
+  const input = {
+    bill_date: "2027-01-24", paid_on: "2027-02-03", my_readings_date: "2027-01-20", my_readings: [{ meter: "3185", reading: 27500 }],
+    bills: [{ meter: "3185", units: 600, amount: 3000, eb_reading: 27578 }, { meter: "1893", amount: 500, eb_reading: 5970 }],
+  };
+  const before = rows.length;
+  const shown = JSON.parse((await call("preview_eb_round", input)).text);
+  assert.equal(rows.length, before);
+  assert.deepEqual(shown.bills.map((b: Fields) => [b.main_meter, b.units]), [["09270003185", 600], ["092700031893", 300]]); // the second from EB's reading
+  assert.deepEqual(shown.still_missing, { bills: ["09270003636"], my_readings: ["092700031893", "09270003636"] });
+  assert.deepEqual(shown.warnings, []);
+  assert.equal(shown.my_readings[0].units_since, 254);
+  assert.equal(shown.round_after_this.difference, 3500 - 3122);
+
+  assert.ok((await call("save_eb_round", { ...input, paid_on: "2027-02-04", check: shown.check })).error); // not what was shown
+  assert.equal(rows.length, before);
+  const callsBefore = airtableCalls;
+  assert.equal((await call("save_eb_round", { ...input, check: shown.check })).error, false);
+  assert.equal(airtableCalls - callsBefore, 2); // read once, write once
+  assert.equal(rows.length, before + 3);
+  const saved = rows.find((r) => r.fields.record_type === "eb_bill_paid" && r.fields.receipt_date === "2027-01-24")!.fields;
+  assert.deepEqual([saved.eb_reading_last_month, saved.eb_reading_this_month, saved.eb_rate_per_unit, saved.tenant_name], [26978, 27578, 5, "EB bill paid"]);
+
+  assert.match((await call("preview_eb_round", input)).text, /already has a bill for that round/);
+  const more = (bill: Fields, over: Fields = {}) => call("preview_eb_round", { bills: [bill], bill_date: "2027-01-24", paid_on: "2027-02-03", ...over });
+  assert.match((await more({ meter: "3636", units: 300, amount: 900, eb_reading: 16992 })).text, /should now be 16902.*misheard/);
+  assert.match((await more({ meter: "9999", units: 300, amount: 900 })).text, /no main meter/);
+  assert.match((await more({ meter: "3636", amount: 900 })).text, /how many units/);
+  assert.match((await more({ meter: "3636", units: 300, amount: 900 }, { bill_date: "2027-02-01" })).text, /odd months/);
+  assert.match((await more({ meter: "3636", units: 300, amount: 900 }, { paid_on: undefined })).text, /which date was the EB bill paid/);
+  assert.match((await call("preview_eb_round", { my_readings: [{ meter: "3185", reading: 100 }], my_readings_date: "2027-02-20" })).text, /lower than the last reading, 27500/);
 });

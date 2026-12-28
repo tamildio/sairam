@@ -6,6 +6,7 @@ import { checkAppKey } from "../lib/auth.ts";
 import { makeBills, rupees, todayInIndia } from "../lib/bills.ts";
 import { CHANGEABLE, previewChange, saveChange } from "../lib/changes.ts";
 import { computeEbReconciliation, computeEbRunningBalance, ebRoundKeyFor, prevMonthKeyOf, type ReconciliationInput } from "../../src/lib/ebRounds.ts";
+import { previewEbRound, saveEbRound } from "../lib/ebRound.ts";
 import { isPaid, whoOwes } from "../../src/lib/outstanding.ts";
 import { type Bill, EB_RATE_PER_UNIT, monthOf, SHARED_METER, TENANTS } from "../../src/lib/billing.ts";
 
@@ -22,6 +23,7 @@ const INSTRUCTIONS = `Rent and electricity (EB) records of a small family house 
 - Speech can be misheard. Read names and numbers back. If a name or number is unclear, ask.
 - If this month is different ("the meters got mixed, take 20 units off"), use unit_adjustments and give the reason; it is kept as a note.
 - EB bills come every two months, in odd months. A round is the bill month and the month before it: the November round is October and November. get_eb_rounds gives the same figures as "EB Reconciliation" in the app: what was paid to EB, what each tenant was charged, extra money collected, and the difference left. Look there before answering anything about a shortfall or "common billing".
+- When the owner says the EB bill came or was paid, or gives main meter readings, record it with preview_eb_round and save_eb_round. Collect what is missing by asking, one meter at a time: units, amount and EB's reading from each bill; then EB's reading date and the date it was paid. The last 4 digits are enough for a meter. Do not preview until you have all three, unless the owner says there is no more. Then show one table with every bill, the total and round_after_this, read out each warning, and save after one yes. You only record: the owner pays EB.
 - "difference" is after the collections already recorded. Part of it can come back by itself, because EB reads the meters some days after the owner; that part is given separately. Say both.
 - To share out a shortfall, use split_amount and never your own sums. Which tenants, and equally or by units, is the owner's choice or a saved rule. If neither says, ask. Do not charge tenants for use that is not theirs.
 - Money a tenant gives towards a shortfall is saved with preview_change as type eb_collection (tenant, total, date in the round it is for, paid_on), never only as a note. If you find such money kept as a note, offer to record it properly and then delete the note.
@@ -168,6 +170,19 @@ const changeInput = {
   }).strict().describe("Only what should be different. On a bill, units, EB and total are worked out again by themselves."),
 };
 
+const meter = z.string().min(3).describe("Main meter (EB service number). The last 4 digits are enough.");
+const ebRoundInput = {
+  bills: z.array(z.object({
+    meter, amount: z.number().positive().describe("Rupees on the bill"),
+    units: z.number().nonnegative().optional().describe("Units on the bill. Can be left out if eb_reading is given and the last one is known."),
+    eb_reading: z.number().positive().optional().describe("The meter reading printed on the bill. Ask for it: it also checks the units."),
+  })).optional().describe("One per main meter"),
+  bill_date: date.optional().describe("EB's reading date on the bill (not the payment date). Decides the round."),
+  paid_on: date.optional().describe("When the owner paid EB"),
+  my_readings: z.array(z.object({ meter, reading: z.number().nonnegative() })).optional().describe("What the owner read on the main meters"),
+  my_readings_date: date.optional(),
+};
+
 const buildServer = () => {
   const server = new McpServer({ name: "sairam-rent", version: "1.0.0" }, { instructions: INSTRUCTIONS });
 
@@ -245,6 +260,30 @@ const buildServer = () => {
         rounds: roundCount, paid_to_eb: money(totalPaid), collected_in_all: money(totalCharged), of_which_extra: money(extraCollected), difference: money(variance),
       }))(computeEbRunningBalance(all)),
     });
+  }));
+
+  server.registerTool("preview_eb_round", {
+    title: "Work out an EB round (saves nothing)",
+    description: "Checks the EB bills of the main meters, the owner's own readings of those meters, or both, and shows them with what the round then comes to. Saves nothing. Always do this before save_eb_round.",
+    inputSchema: ebRoundInput,
+    annotations: READS,
+  }, guarded(async (input) => {
+    const { fields, ...result } = { fields: [], ...(await previewEbRound(input)) };
+    if (!result.ok || !result.round) return say(result, !result.ok);
+    const all = [...(await rows()), ...fields.map((f, i) => ({ ...f, id: `new${i}` }))] as unknown as ReconciliationInput[];
+    const after = computeEbReconciliation(all);
+    const round = after.find((x) => x.periodKey === result.round);
+    return say({ ...result, round_after_this: round && describeRound(round, after) });
+  }));
+
+  server.registerTool("save_eb_round", {
+    title: "Save an EB round",
+    description: "Saves the EB bills and readings just previewed, all together, after the owner agreed. Send the same input plus its check. It records a payment already made; it does not pay.",
+    inputSchema: { ...ebRoundInput, check: z.string().describe("check from preview_eb_round") },
+    annotations: WRITES,
+  }, guarded(async ({ check, ...input }) => {
+    const result = await saveEbRound(input, check);
+    return say(result, !result.ok);
   }));
 
   server.registerTool("split_amount", {
