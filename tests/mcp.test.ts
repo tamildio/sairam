@@ -288,3 +288,16 @@ test("shortfall money that was asked for but not received stays visible as owed"
   assert.equal(own.shortfall_money_not_received[0].amount, 200);
   assert.equal(own.notes_on_bills[0].note, "₹29 still to come");
 });
+
+test("a wish for the app is kept, found again, and can be taken back", async () => {
+  const saved = await call("save_feature_request", { what: "Show the note under a paid bill", where: "Receipts", why: "₹29 was still to come and could not be seen" });
+  assert.match(saved.text, /not built yet/);
+  const [request] = JSON.parse((await call("find_records", { types: ["feature_request"] })).text).records;
+  assert.equal(request.text, "Show the note under a paid bill\nWhere: Receipts\nWhy: ₹29 was still to come and could not be seen");
+  assert.equal(request.built_on, null);
+  assert.equal(JSON.parse((await call("get_overview")).text).notes.length, 0); // not a rule to follow
+
+  assert.ok((await call("delete_note", { id: ofType("receipt")[0].id })).error); // never a bill
+  await call("delete_note", { id: request.id });
+  assert.equal(ofType("feature_request").length, 0);
+});

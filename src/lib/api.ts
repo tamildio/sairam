@@ -47,7 +47,7 @@ const includedInEbUsed = (receipt: Pick<ReceiptRecord, "include_in_eb_used">) =>
 
 export const fetchReceipts = async (limit?: number, tenant_name?: string) => {
   // Advances, notes and the change log share the table but aren't bills.
-  let receipts = (await listAllReceipts()).filter((r) => !["advance", "note", "change_log"].includes(r.record_type));
+  let receipts = (await listAllReceipts()).filter((r) => !["advance", "note", "change_log", "feature_request"].includes(r.record_type));
 
   if (tenant_name) {
     receipts = receipts.filter((r) => r.tenant_name === tenant_name);

@@ -4,7 +4,7 @@ import { checkAppKey } from "../lib/auth.ts";
 
 // Thin proxy in front of a single Airtable table. Keeps the Personal Access
 // Token server-side; the browser only ever talks to this function.
-const RECORD_TYPES = ["receipt", "eb_bill_paid", "eb_bill_aggregate", "eb_used_aggregate", "eb_meter_reading", "eb_collection", "advance"];
+const RECORD_TYPES = ["receipt", "eb_bill_paid", "eb_bill_aggregate", "eb_used_aggregate", "eb_meter_reading", "eb_collection", "advance", "feature_request"];
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 // Optional server-side narrowing so the browser doesn't have to download (and

@@ -30,6 +30,7 @@ const INSTRUCTIONS = `Rent and electricity (EB) records of a small family house 
 - ${SHARED_METER.tenant} shares a meter with ${SHARED_METER.subTenant}. For ${SHARED_METER.tenant}, pass what the common meter shows; the tool adjusts it. In anything written for that tenant, use only the reading on the bill. Never mention the common meter or the subtraction.
 - Never answer "I have no tool for that" when a record needs correcting or adding. Anything without its own tool goes through find_records (for the id), preview_change, then save_change after a yes: a bill's date, a reading, the rent, a discount, a payment date, an EB bill. Read out before, after and every warning.
 - To undo a change, look it up in find_records (type change_log) and change the values back.
+- You can read and change the records, but not what the app's screens show or do. When the owner wants that changed, or a tool is missing, say so plainly and offer to keep it with save_feature_request. Ask at most two short questions first, so that whoever builds it knows what to show, where, and what happened that made it necessary. Saving it does not build it: the owner has it built in Claude Code.
 - Only two things need the Sairam app: deleting a bill, and the receipt picture.`;
 
 type Row = {
@@ -39,7 +40,7 @@ type Row = {
 };
 
 const TENANT_NAMES = TENANTS.map((t) => t.name) as [string, ...string[]];
-const RECORD_TYPES = ["receipt", "advance", "note", "eb_bill_paid", "eb_meter_reading", "eb_collection", "change_log"] as const;
+const RECORD_TYPES = ["receipt", "advance", "note", "eb_bill_paid", "eb_meter_reading", "eb_collection", "change_log", "feature_request"] as const;
 const tenant = z.enum(TENANT_NAMES);
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((d) => new Date(`${d}T00:00:00Z`).toJSON()?.startsWith(d), "Not a real date");
 const EVERYONE = "Everyone";
@@ -180,7 +181,7 @@ const buildServer = () => {
 
   server.registerTool("find_records", {
     title: "Look up old records",
-    description: "Past bills, advances, notes, EB payments, main meter readings, EB shortfall collections and the log of corrections. Newest first. Gives the id that preview_change needs.",
+    description: "Past bills, advances, notes, EB payments, main meter readings, EB shortfall collections, feature requests and the log of corrections. Newest first. Gives the id that preview_change needs.",
     inputSchema: {
       types: z.array(z.enum(RECORD_TYPES)).min(1),
       tenant: z.string().optional().describe("Exact name. Leave out for everyone."),
@@ -196,6 +197,7 @@ const buildServer = () => {
       found: found.length, shown: Math.min(found.length, LIMIT),
       records: found.slice(0, LIMIT).map((r) => {
         if (r.record_type === "note") return { type: "note", ...asNote(r) };
+        if (r.record_type === "feature_request") return { type: r.record_type, id: r.id, date: r.receipt_date, text: r.receipt_no, built_on: r.received_date ?? null };
         if (r.record_type === "advance") return { type: "advance", id: r.id, ...asAdvance(r) };
         return {
           type: r.record_type, id: r.id, tenant: r.tenant_name, date: r.receipt_date, main_meter: r.consumer_number,
@@ -356,16 +358,31 @@ const buildServer = () => {
   }));
 
   server.registerTool("delete_note", {
-    title: "Forget a note",
-    description: "Deletes one saved note for good. Use when a rule no longer holds; save the new rule as a new note.",
+    title: "Forget a note or feature request",
+    description: "Deletes one saved note or feature request for good. Use when a rule no longer holds; save the new rule as a new note.",
     inputSchema: { id: z.string().regex(/^rec\w+$/) },
     annotations: WRITES,
   }, guarded(async ({ id }) => {
-    // Only ever a note: this must not be a way to delete a bill.
-    const note = (await rows("{record_type}='note'")).find((r) => r.id === id);
-    if (!note) return say("There is no note with that id. Nothing was deleted.", true);
+    // Only ever these two: this must not be a way to delete a bill.
+    const note = (await rows("OR({record_type}='note',{record_type}='feature_request')")).find((r) => r.id === id);
+    if (!note) return say("There is no note or feature request with that id. Nothing was deleted.", true);
     await airtableRequest(`/${id}`, { method: "DELETE" });
-    return say(`Deleted the note: ${note.receipt_no}`);
+    return say(`Deleted: ${note.receipt_no}`);
+  }));
+
+  server.registerTool("save_feature_request", {
+    title: "Ask for a new feature in the app",
+    description: "Keeps a wish for the Sairam app itself: something its screens should show or do, or a tool that is missing. It is built later in Claude Code. Look in find_records (type feature_request) first, so nothing is asked for twice.",
+    inputSchema: {
+      what: z.string().min(5).max(500).describe("What the app should show or do, in one or two sentences"),
+      where: z.string().max(200).optional().describe("Which screen, if the owner said"),
+      why: z.string().max(1000).optional().describe("What happened that made it necessary, with the real example"),
+    },
+    annotations: WRITES,
+  }, guarded(async ({ what, where, why }) => {
+    const text = [what, where && `Where: ${where}`, why && `Why: ${why}`].filter(Boolean).join("\n");
+    await add({ record_type: "feature_request", receipt_date: todayInIndia(), tenant_name: EVERYONE, receipt_no: text });
+    return say(`Saved the feature request. It is not built yet.\n${text}`);
   }));
 
   return server;
