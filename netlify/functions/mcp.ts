@@ -7,7 +7,7 @@ import { makeBills, rupees, todayInIndia } from "../lib/bills.ts";
 import { CHANGEABLE, previewChange, saveChange } from "../lib/changes.ts";
 import { computeEbReconciliation, computeEbRunningBalance, ebRoundKeyFor, prevMonthKeyOf, type ReconciliationInput } from "../../src/lib/ebRounds.ts";
 import { isPaid, whoOwes } from "../../src/lib/outstanding.ts";
-import { EB_RATE_PER_UNIT, monthOf, SHARED_METER, TENANTS } from "../../src/lib/billing.ts";
+import { type Bill, EB_RATE_PER_UNIT, monthOf, SHARED_METER, TENANTS } from "../../src/lib/billing.ts";
 
 // Lets the Claude app work with the rent records: a remote MCP server ("custom connector").
 // Claude understands what was said; the sums are always done by our own code.
@@ -29,7 +29,7 @@ const INSTRUCTIONS = `Rent and electricity (EB) records of a small family house 
 - A bill paid short stays marked paid. Save what is left with preview_change as type balance_due: tenant, total (only the part still owed), date of that bill, paid_on null, and a short note. Not only as a note: the app cannot add up a note. When the rest comes, set paid_on and how on that record. If a bill's note says money is still owed and there is no balance_due for it, offer to record it.
 - "Who still has to pay?" is still_to_collect in get_overview: unpaid bills, shortfall money asked for, and balances. It is the same list and the same sums as "Still to collect" at the bottom of the app's Receipts screen. Use its totals, never your own sums. Tell the owner about it when making the next bills. A bill that was paid but never marked is also in it: ask, then use mark_paid.
 - When the owner says something worth remembering for later, offer to keep it with save_note.
-- ${SHARED_METER.tenant} shares a meter with ${SHARED_METER.subTenant}. For ${SHARED_METER.tenant}, pass what the common meter shows; the tool adjusts it. In anything written for that tenant, use only the reading on the bill. Never mention the common meter or the subtraction.
+- ${SHARED_METER.tenant} shares a meter with ${SHARED_METER.subTenant}. For ${SHARED_METER.tenant}, pass what the common meter shows; the tool adjusts it, so its bill shows another reading and far fewer units than the owner may expect. That is right, not a mistake: explain it to the owner from shared_meter in preview_bills, and never work out or offer another figure. In anything written for that tenant, use only the reading on the bill. Never mention the common meter or the subtraction.
 - Never answer "I have no tool for that" when a record needs correcting or adding. Anything without its own tool goes through find_records (for the id), preview_change, then save_change after a yes: a bill's date, a reading, the rent, a discount, a payment date, an EB bill. Read out before, after and every warning.
 - To undo a change, look it up in find_records (type change_log) and change the values back.
 - You can read and change the records, but not what the app's screens show or do. When the owner wants that changed, or a tool is missing, say so plainly and offer to keep it with save_feature_request. Ask at most two short questions first, so that whoever builds it knows what to show, where, and what happened that made it necessary. Saving it does not build it: the owner has it built in Claude Code.
@@ -136,6 +136,23 @@ const bills = async (input: BillInput, confirm: boolean, expectedTotal?: number)
     unitAdjustments: Object.fromEntries((input.unit_adjustments ?? []).map((a) => [a.tenant, a.units])),
     date: input.date ?? todayInIndia(), confirm, expectedTotal,
   });
+};
+
+// Why the shared tenant's bill shows a lower reading than the meter. Without this, Claude took the
+// right figure for a mistake and offered a bill that also charged the other tenant's units.
+const explainShared = (list: Bill[] = [], common?: number) => {
+  const own = list.find((b) => b.tenant === SHARED_METER.tenant);
+  if (!own || common === undefined) return undefined;
+  const sub = list.find((b) => b.tenant === SHARED_METER.subTenant);
+  const subReading = common - own.reading + SHARED_METER.offset;
+  const moved = own.reading - own.lastReading;
+  const subMoved = sub && sub.reading - sub.lastReading;
+  return [
+    `The figures are right. The common meter also counts everything ${SHARED_METER.subTenant} uses.`,
+    subMoved !== undefined && `It moved ${moved + subMoved} units (${common - moved - subMoved} to ${common}). ${SHARED_METER.subTenant} used ${subMoved} of them and pays for them on its own bill, so ${moved} are left for ${SHARED_METER.tenant}.`,
+    `The reading on the bill is ${common} - ${subReading} (${SHARED_METER.subTenant}) + ${SHARED_METER.offset} (fixed, to continue from the older bills) = ${own.reading}.`,
+    `Do not subtract ${own.lastReading} from ${common}: they are not from the same series. For the owner only, never for the tenant.`,
+  ].filter(Boolean).join(" ");
 };
 
 const amount = z.number().nonnegative().optional();
@@ -279,7 +296,10 @@ const buildServer = () => {
     annotations: READS,
   }, guarded(async (input) => {
     const result = await bills(input, false);
-    return say({ ...result, total_of_all_bills: result.bills?.reduce((sum, b) => sum + b.total, 0) }, !result.ok);
+    return say({
+      ...result, total_of_all_bills: result.bills?.reduce((sum, b) => sum + b.total, 0),
+      shared_meter: explainShared(result.bills, input.readings.find((r) => r.tenant === SHARED_METER.tenant)?.reading),
+    }, !result.ok);
   }));
 
   server.registerTool("save_bills", {

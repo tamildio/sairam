@@ -330,3 +330,21 @@ test("the rest of a bill paid short is owed until it comes", async () => {
   await change({ id: ofType("balance_due")[0].id, set: { paid_on: "2026-12-28", how: "Cash" } });
   assert.equal((await owes()).total, before);
 });
+
+test("the preview explains the shared meter, so the right figure is not taken for a mistake", async () => {
+  rows = [];
+  receipt("Maadi veedu", "2026-11-23", 2777, 35);
+  receipt("Mani Saranya house", "2026-11-24", 15665, 0);
+  const readings = [{ tenant: "Maadi veedu", reading: 2805 }, { tenant: "Mani Saranya house", reading: 15918 }];
+  const both = JSON.parse((await call("preview_bills", { readings, date: "2026-12-28" })).text);
+  assert.deepEqual(both.bills.map((b: Fields) => [b.units, b.total]), [[28, 2696], [8, 3056]]);
+  assert.match(both.shared_meter, /moved 36 units \(15882 to 15918\).*used 28 of them.*so 8 are left/);
+  assert.match(both.shared_meter, /15918 - 2805 .* \+ 2560 .* = 15673/);
+
+  receipt("Maadi veedu", "2026-12-21", 2805, 28); // its bill is already saved
+  const alone = JSON.parse((await call("preview_bills", { readings: [readings[1]], date: "2026-12-28" })).text);
+  assert.equal(alone.bills[0].units, 8);
+  assert.match(alone.shared_meter, /15918 - 2805/);
+  const other = JSON.parse((await call("preview_bills", { readings: [{ tenant: "Maadi veedu", reading: 2900 }], date: "2027-01-20" })).text);
+  assert.equal(other.shared_meter, undefined);
+});
