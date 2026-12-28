@@ -35,7 +35,7 @@ globalThis.fetch = (async (url: string, init: RequestInit = {}) => {
   const month = formula.match(/'(\d{4}-\d{2})'$/)?.[1];
   const types = [...formula.matchAll(/\{record_type\}='(\w+)'/g)].map((m) => m[1]);
   return respond({
-    records: rows.filter((r) => (month ? String(r.fields.receipt_date).startsWith(month) : types.includes(r.fields.record_type as string))),
+    records: rows.filter((r) => (month ? String(r.fields.receipt_date).startsWith(month) : !formula || types.includes(r.fields.record_type as string))),
   });
 }) as typeof fetch;
 
@@ -85,7 +85,7 @@ test("without the right key nothing opens", async () => {
 test("every tool has a title, and only reading tools skip Claude's question", async () => {
   const { tools } = await (await connect()).listTools();
   assert.ok(tools.every((t) => t.title && t.description));
-  assert.deepEqual(tools.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name), ["get_overview", "find_records", "preview_bills", "preview_change"]);
+  assert.deepEqual(tools.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name), ["get_overview", "find_records", "get_eb_rounds", "split_amount", "preview_bills", "preview_change"]);
   assert.ok(tools.filter((t) => !t.annotations?.readOnlyHint).every((t) => t.annotations?.destructiveHint));
 });
 
@@ -195,8 +195,8 @@ test("a correction needs its own preview, and stops if the record changed since"
 });
 
 test("new records of any kind can be added; totals rows and nonsense are refused", async () => {
-  await change({ type: "eb_collection", set: { tenant: "Rajalakshmi", date: "2026-11-01", total: 153, note: "Common billing" } });
-  assert.equal(ofType("eb_collection")[0].fields.total_amount, 153);
+  await change({ type: "eb_bill_paid", set: { main_meter: "123", date: "2026-11-20", total: 900, units: 100 } });
+  assert.equal(ofType("eb_bill_paid")[0].fields.total_amount, 900);
   const { id } = add({ record_type: "eb_used_aggregate", receipt_date: "2026-12-01" });
   const { id: billId } = full();
   for (const bad of [{ id, set: { units: 1 } }, { set: { units: 1 } }, { id: billId, set: {} }, { id: billId, set: { reading: 1 } },
@@ -217,4 +217,50 @@ test("when Airtable is down, nothing sounds saved", async () => {
   for (const [name, args] of [["get_overview", {}], ["save_note", { text: "remember" }], ["save_bills", { readings: [{ tenant: "Sudhaagar", reading: 9156 }], total_shown: 1 }]] as const) {
     assert.ok((await call(name, args)).error, name);
   }
+});
+
+// A November round: EB billed 3000, tenants were charged 2134 over October and November.
+const novemberRound = () => {
+  rows = [];
+  const tenants = { Rajalakshmi: 153, Sudhaagar: 70, "Paati first house": 23, "Maadi veedu": 14 } as const;
+  for (const [name, units] of Object.entries(tenants)) receipt(name, "2026-11-23", 1000, units);
+  add({ record_type: "eb_used_aggregate", receipt_date: "2026-11-01", total_amount: 2134, units_consumed: 260 });
+  add({ record_type: "eb_bill_paid", receipt_date: "2026-11-25", total_amount: 3000, units_consumed: 400, consumer_number: "1", eb_reading_last_month: 0, eb_reading_this_month: 400 });
+};
+const four = ["Rajalakshmi", "Sudhaagar", "Paati first house", "Maadi veedu"];
+
+test("Claude sees the same shortfall as the app, before and after a collection", async () => {
+  novemberRound();
+  const round = async () => JSON.parse((await call("get_eb_rounds")).text).rounds[0];
+  assert.deepEqual([(await round()).round, (await round()).difference], ["2026-11", 866]);
+
+  // Said in December, for the November round.
+  const { shown } = await change({ type: "eb_collection", set: { tenant: "Sudhaagar", total: 200, date: "2026-10-15", paid_on: "2026-12-21" } });
+  assert.equal(shown.after.date, "2026-11-01");
+  assert.match(shown.warnings[0], /billed in 2026-11/);
+  const after = await round();
+  assert.equal(after.difference, 666);
+  assert.equal(after.extra_collected[0].amount, 200);
+
+  const again = JSON.parse((await call("preview_change", { type: "eb_collection", set: { tenant: "Sudhaagar", total: 200, date: "2026-11-05" } })).text);
+  assert.match(again.warnings.join(" "), /already has ₹200 .*same money/);
+  const december = JSON.parse((await call("preview_change", { type: "eb_collection", set: { tenant: "Sudhar", total: 200, date: "2026-12-27" } })).text);
+  assert.equal(december.after.date, "2027-01-01");
+  assert.match(december.warnings.join(" "), /not one of the current tenants/);
+});
+
+test("a shortfall is shared out exactly, less what was already given", async () => {
+  novemberRound();
+  await change({ type: "eb_collection", set: { tenant: "Sudhaagar", total: 200, date: "2026-11-01", paid_on: "2026-12-21" } });
+  const split = async (args: object) => JSON.parse((await call("split_amount", { round: "2026-11", tenants: four, ...args })).text);
+
+  const equal = await split({ by: "equal" });
+  assert.deepEqual(equal.shares.map((s: Fields) => s.share), [217, 217, 216, 216]);
+  assert.equal(equal.shares[1].still_to_give, 17);
+  const byUnits = await split({ by: "units" });
+  assert.deepEqual(byUnits.shares.map((s: Fields) => s.share), [510, 233, 76, 47]);
+  assert.deepEqual((await split({ by: "equal", amount: 800 })).shares.map((s: Fields) => s.share), [200, 200, 200, 200]);
+
+  assert.ok((await call("split_amount", { round: "2026-09", tenants: four, by: "equal" })).error);
+  assert.ok((await call("split_amount", { round: "2026-11", tenants: ["Mani Saranya house"], by: "units" })).error);
 });

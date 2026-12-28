@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { airtableRequest, listAll } from "./airtable.ts";
 import { rupees, todayInIndia, updateMonthTotals } from "./bills.ts";
-import { monthOf, SHARED_METER } from "../../src/lib/billing.ts";
+import { ebRoundKeyFor } from "../../src/lib/ebRounds.ts";
+import { monthOf, SHARED_METER, TENANTS } from "../../src/lib/billing.ts";
 
 // One general way to correct or add any record, so an unusual request never needs new code.
 // It works in two steps: a preview with before and after, then a save that must carry the
@@ -64,6 +65,13 @@ const plan = async ({ id, type, set }: Change) => {
 
   const before = read(row ?? {});
   const after = isBill ? carryThrough(before, set) : { ...before, ...set };
+  const isCollection = recordType === "eb_collection";
+  if (isCollection) {
+    // The app finds a collection by its round, so it is dated the 1st of the round's bill month.
+    after.date = `${ebRoundKeyFor(String(after.date))}-01`;
+    if (!num(after.total)) return { error: "How much was collected? Give it as total." };
+    after.eb = after.total;
+  }
   const negative = NAMES.find((n) => typeof after[n] === "number" && (after[n] as number) < 0);
   if (negative) return { error: `${negative} would become ${after[negative]}, which is less than zero.` };
   const changed = NAMES.filter((n) => after[n] !== before[n]);
@@ -85,6 +93,19 @@ const plan = async ({ id, type, set }: Change) => {
     if (Math.abs(num(after.rent) + num(after.eb) - num(after.total)) > 0.01) {
       warnings.push(`Rent ${rupees(num(after.rent))} and EB ${rupees(num(after.eb))} do not add up to the total ${rupees(num(after.total))}.`);
     }
+  }
+
+  if (isCollection) {
+    const round = monthOf(String(after.date));
+    warnings.push(`This counts towards the EB round billed in ${round}. For another round, give a date in that round.`);
+    if (!after.paid_on) warnings.push("There is no date for when the money was received (paid_on).");
+    const same = all.find((r) => r.record_type === "eb_collection" && r.id !== id && r.tenant_name === after.tenant && monthOf(r.receipt_date) === round);
+    if (same) {
+      warnings.push(`${after.tenant} already has ${rupees(num(same.total_amount))} recorded for this round, received ${same.received_date ?? "on an unknown date"}. Ask whether this is the same money.`);
+    }
+  }
+  if ((isBill || isCollection) && !TENANTS.some((t) => t.name === after.tenant)) {
+    warnings.push(`"${after.tenant}" is not one of the current tenants: ${TENANTS.map((t) => t.name).join(", ")}.`);
   }
 
   const pick = (values: Values) => Object.fromEntries(changed.map((n) => [n, values[n]])) as Values;

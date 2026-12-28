@@ -5,6 +5,7 @@ import { airtableRequest, listAll, toRecord } from "../lib/airtable.ts";
 import { checkAppKey } from "../lib/auth.ts";
 import { makeBills, rupees, todayInIndia } from "../lib/bills.ts";
 import { CHANGEABLE, previewChange, saveChange } from "../lib/changes.ts";
+import { computeEbReconciliation, computeEbRunningBalance, ebRoundKeyFor, prevMonthKeyOf, type ReconciliationInput } from "../../src/lib/ebRounds.ts";
 import { EB_RATE_PER_UNIT, monthOf, SHARED_METER, TENANTS } from "../../src/lib/billing.ts";
 
 // Lets the Claude app work with the rent records: a remote MCP server ("custom connector").
@@ -19,6 +20,10 @@ const INSTRUCTIONS = `Rent and electricity (EB) records of a small family house 
 - Never work out bill amounts yourself. Use preview_bills, read the result out, and call save_bills only after the owner clearly agrees (for example "சரி"). Do the same before any other tool that saves: say what will be saved, then wait for a yes.
 - Speech can be misheard. Read names and numbers back. If a name or number is unclear, ask.
 - If this month is different ("the meters got mixed, take 20 units off"), use unit_adjustments and give the reason; it is kept as a note.
+- EB bills come every two months, in odd months. A round is the bill month and the month before it: the November round is October and November. get_eb_rounds gives the same figures as "EB Reconciliation" in the app: what was paid to EB, what each tenant was charged, extra money collected, and the difference left. Look there before answering anything about a shortfall or "common billing".
+- "difference" is after the collections already recorded. Part of it can come back by itself, because EB reads the meters some days after the owner; that part is given separately. Say both.
+- To share out a shortfall, use split_amount and never your own sums. Which tenants, and equally or by units, is the owner's choice or a saved rule. If neither says, ask. Do not charge tenants for use that is not theirs.
+- Money a tenant gives towards a shortfall is saved with preview_change as type eb_collection (tenant, total, date in the round it is for, paid_on), never only as a note. If you find such money kept as a note, offer to record it properly and then delete the note.
 - When the owner says something worth remembering for later, offer to keep it with save_note.
 - ${SHARED_METER.tenant} shares a meter with ${SHARED_METER.subTenant}. For ${SHARED_METER.tenant}, pass what the common meter shows; the tool adjusts it. In anything written for that tenant, use only the reading on the bill. Never mention the common meter or the subtraction.
 - Never answer "I have no tool for that" when a record needs correcting or adding. Anything without its own tool goes through find_records (for the id), preview_change, then save_change after a yes: a bill's date, a reading, the rent, a discount, a payment date, an EB bill. Read out before, after and every warning.
@@ -60,6 +65,31 @@ const add = async (fields: Record<string, unknown>) =>
   );
 const addNote = (text: string, about = EVERYONE, on = todayInIndia()) =>
   add({ record_type: "note", receipt_date: on, tenant_name: about, receipt_no: text });
+
+const money = (n: number) => Math.round(n * 100) / 100;
+const ebRounds = async () => computeEbReconciliation((await rows()) as unknown as ReconciliationInput[]);
+type Round = Awaited<ReturnType<typeof ebRounds>>[number];
+
+const describeRound = (r: Round, all: Round[]) => {
+  const [year, month] = r.periodKey.split("-").map(Number);
+  const before = prevMonthKeyOf(year, month);
+  const [by, bm] = before.split("-").map(Number);
+  const previous = all.find((x) => x.periodKey === prevMonthKeyOf(by, bm));
+  return {
+    round: r.periodKey, months: [before, r.periodKey],
+    eb_bill_has_come: !r.isPending,
+    eb_bills: r.bills.map((b) => ({ main_meter: b.consumerNumber, units: b.unitsConsumed, amount: b.amount, paid_on: b.paidDate })),
+    charged_to_tenants: r.monthlyCharges.map((m) => ({ month: m.monthKey, units: m.unitsConsumed, amount: m.amount, tenants: m.tenants })),
+    extra_collected: r.collections.map((c) => ({ id: c.id, tenant: c.tenantName, amount: c.amount, received: c.collectedDate, how: c.method, note: c.note })),
+    ...(r.isPending ? { charged_so_far: money(r.totalCharged) } : {
+      paid_to_eb: money(r.totalPaid), collected_in_all: money(r.totalCharged),
+      difference: money(r.variance), // more than 0: the owner paid it
+      units_not_charged: money(r.unitsBilled - r.unitsCharged),
+      estimate_tenants_pay_next_round: money(r.carryForwardAmount),
+      estimate_this_round_held_from_previous: money(previous?.carryForwardAmount ?? 0),
+    }),
+  };
+};
 
 const say = (value: unknown, isError = false) => ({
   content: [{ type: "text" as const, text: typeof value === "string" ? value : JSON.stringify(value) }],
@@ -170,6 +200,61 @@ const buildServer = () => {
           how: r.payment_mode, note: r.receipt_no,
         };
       }),
+    });
+  }));
+
+  server.registerTool("get_eb_rounds", {
+    title: "See the EB shortfall by round",
+    description: "The app's EB Reconciliation: for each two-month round, EB bills paid, what tenants were charged, extra money collected and the difference left. Newest first.",
+    inputSchema: { rounds: z.number().int().min(1).max(12).default(3) },
+    annotations: READS,
+  }, guarded(async ({ rounds: count }) => {
+    const all = await ebRounds();
+    return say({
+      rounds: all.slice(0, count).map((r) => describeRound(r, all)),
+      all_billed_rounds_together: (({ roundCount, totalPaid, totalCharged, extraCollected, variance }) => ({
+        rounds: roundCount, paid_to_eb: money(totalPaid), collected_in_all: money(totalCharged), of_which_extra: money(extraCollected), difference: money(variance),
+      }))(computeEbRunningBalance(all)),
+    });
+  }));
+
+  server.registerTool("split_amount", {
+    title: "Share out a shortfall (saves nothing)",
+    description: "Splits an EB shortfall between tenants in whole rupees that add up exactly, and takes off what each already gave for that round. Saves nothing.",
+    inputSchema: {
+      round: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).describe("Bill month of the round, YYYY-MM"),
+      tenants: z.array(tenant).min(1).describe("Only those who should pay"),
+      by: z.enum(["equal", "units"]).describe("units = by what each was charged for in this round"),
+      amount: z.number().positive().optional().describe("The whole amount to share, before anything was collected. Left out: the round's difference plus what was already collected."),
+    },
+    annotations: READS,
+  }, guarded(async ({ round: month, tenants, by, amount }) => {
+    const names = [...new Set(tenants)];
+    const key = ebRoundKeyFor(`${month}-01`);
+    const round = (await ebRounds()).find((r) => r.periodKey === key);
+    if (!round) return say(`There is no EB round for ${key}.`, true);
+    if (round.isPending && amount === undefined) return say(`The EB bill for ${key} has not come yet, so the shortfall is not known.`, true);
+    const whole = Math.round(amount ?? round.variance + round.extraCollected);
+    if (whole <= 0) return say(`There is no shortfall in ${key}.`, true);
+
+    const unitsOf = (name: string) =>
+      round.monthlyCharges.flatMap((m) => m.tenants).filter((t) => t.tenantName === name).reduce((sum, t) => sum + t.unitsConsumed, 0);
+    const weights = names.map((name) => (by === "equal" ? 1 : unitsOf(name)));
+    const all = weights.reduce((a, b) => a + b, 0);
+    if (all <= 0) return say("These tenants were charged no units in this round, so it cannot be split by units.", true);
+    // Round down, then hand the leftover rupees to the largest fractions, so the shares add up.
+    const exact = weights.map((w) => (whole * w) / all);
+    const shares = exact.map(Math.floor);
+    const order = exact.map((x, i) => [x - Math.floor(x), i]).sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+    for (let left = whole - shares.reduce((a, b) => a + b, 0), i = 0; left > 0; left--, i++) shares[order[i][1]]++;
+
+    return say({
+      round: key, shared_out: whole, by,
+      shares: names.map((name, i) => {
+        const given = round.collections.filter((c) => c.tenantName === name).reduce((sum, c) => sum + c.amount, 0);
+        return { tenant: name, units: unitsOf(name), share: shares[i], already_given: given, still_to_give: money(shares[i] - given) };
+      }),
+      collected_from_others: round.collections.filter((c) => !names.includes(c.tenantName)).map((c) => ({ tenant: c.tenantName, amount: c.amount })),
     });
   }));
 
