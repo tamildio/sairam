@@ -31,7 +31,7 @@ const INSTRUCTIONS = `Rent and electricity (EB) records of a small family house 
 - Never answer "I have no tool for that" when a record needs correcting or adding. Anything without its own tool goes through find_records (for the id), preview_change, then save_change after a yes: a bill's date, a reading, the rent, a discount, a payment date, an EB bill. Read out before, after and every warning.
 - To undo a change, look it up in find_records (type change_log) and change the values back.
 - You can read and change the records, but not what the app's screens show or do. When the owner wants that changed, or a tool is missing, say so plainly and offer to keep it with save_feature_request. Ask at most two short questions first, so that whoever builds it knows what to show, where, and what happened that made it necessary. Saving it does not build it: the owner has it built in Claude Code.
-- After saving bills, give the receipt_link of each as a clickable link with the tenant's name. It opens that bill in the Sairam app, where "Share receipt" sends the picture on WhatsApp. For an older bill, find_records gives the link. You cannot make the picture yourself.
+- After saving bills, give the receipt_link of each as a clickable link with the tenant's name. It opens that bill in the Sairam app, where "Share receipt" sends the picture on WhatsApp. When the owner asks for a bill or its link, always give receipt_link: get_overview has it for each last bill, find_records for older ones. You cannot make the picture yourself.
 - Only two things need the Sairam app: deleting a bill, and the receipt picture.`;
 
 type Row = {
@@ -171,7 +171,8 @@ const buildServer = () => {
         const own = of("receipt").filter((r) => r.tenant_name === t.name);
         return {
           name: t.name, rent: t.rent,
-          last_bill: own[0] && { date: own[0].receipt_date, reading_on_bill: own[0].eb_reading_this_month, units: own[0].units_consumed, total: own[0].total_amount },
+          last_bill: own[0] && { date: own[0].receipt_date, reading_on_bill: own[0].eb_reading_this_month, units: own[0].units_consumed, total: own[0].total_amount,
+            paid_on: isPaid(own[0]) ? own[0].received_date : null, how: own[0].payment_mode, note: own[0].receipt_no, receipt_link: receiptLink(own[0].id) },
           billed_this_month: own.some((r) => monthOf(r.receipt_date) === monthOf(today)),
           not_marked_paid: own.filter((r) => !isPaid(r)).slice(0, 12).map((r) => ({ date: r.receipt_date, total: r.total_amount })),
           shortfall_money_not_received: of("eb_collection").filter((r) => r.tenant_name === t.name && !isPaid(r)).map((r) => ({ id: r.id, round: monthOf(r.receipt_date), amount: r.total_amount, note: r.receipt_no })),

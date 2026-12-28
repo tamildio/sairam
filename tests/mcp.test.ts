@@ -304,3 +304,11 @@ test("a wish for the app is kept, found again, and can be taken back", async () 
   await call("delete_note", { id: request.id });
   assert.equal(ofType("feature_request").length, 0);
 });
+
+test("the overview says whether the last bill is paid, and links to it", async () => {
+  const { id } = full({ received_date: "2026-12-21", payment_mode: "kvb-amma" });
+  const own = JSON.parse((await call("get_overview")).text).tenants.find((t: Fields) => t.name === "Sudhaagar");
+  assert.equal(own.last_bill.paid_on, "2026-12-21");
+  assert.equal(own.last_bill.receipt_link, `https://sairamapp.netlify.app/?tab=receipts&receipt=${id}`);
+  assert.deepEqual(own.not_marked_paid.map((b: Fields) => b.date), ["2026-11-23"]); // only the older one
+});
