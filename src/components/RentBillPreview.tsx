@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { BillData } from "./RentBillForm";
 import { Download, Share2 } from "lucide-react";
 import html2canvas from "html2canvas";
-import { useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { createReceipt } from "@/lib/api";
 import { toast } from "sonner";
 
@@ -16,6 +16,8 @@ interface RentBillPreviewProps {
   // The figures on a saved bill. Shown as they are, because units or the total may have been
   // corrected and then no longer follow from the readings. Also offers the picture to share.
   saved?: { units: number; ebCharges: number; total: number };
+  children?: ReactNode; // shown under a saved bill, outside the picture
+  action?: ReactNode; // a button beside Share receipt
 }
 
 const canShareFiles = () => {
@@ -26,7 +28,7 @@ const canShareFiles = () => {
   }
 };
 
-export const RentBillPreview = ({ data, receiptId, onSave, receivedDate, paymentMode, saved }: RentBillPreviewProps) => {
+export const RentBillPreview = ({ data, receiptId, onSave, receivedDate, paymentMode, saved, children, action }: RentBillPreviewProps) => {
   const billRef = useRef<HTMLDivElement>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [savedReceiptId, setSavedReceiptId] = useState<string | undefined>(receiptId);
@@ -80,7 +82,7 @@ export const RentBillPreview = ({ data, receiptId, onSave, receivedDate, payment
       const name = error instanceof Error ? error.name : "";
       if (name === "AbortError") return; // closed the share sheet
       // iPhone refuses to share when making the picture took too long after the tap. It is ready now.
-      if (name === "NotAllowedError") toast.info("The picture is ready. Tap Share receipt once more.");
+      if (name === "NotAllowedError") toast.info("The picture is ready. Tap Share Receipt once more.");
       else toast.error("Could not make the receipt picture");
     } finally {
       setIsSharing(false);
@@ -218,11 +220,16 @@ export const RentBillPreview = ({ data, receiptId, onSave, receivedDate, payment
       </div>
     </Card>
     
+    {children}
+
     {saved && (
-      <Button onClick={handleShare} className="w-full" disabled={isSharing}>
-        {sharesFiles ? <Share2 className="mr-2 h-4 w-4" /> : <Download className="mr-2 h-4 w-4" />}
-        {isSharing ? "Making the picture..." : sharesFiles ? "Share receipt" : "Download receipt"}
-      </Button>
+      <div className="flex justify-center gap-3">
+        <Button onClick={handleShare} disabled={isSharing}>
+          {sharesFiles ? <Share2 className="h-4 w-4" /> : <Download className="h-4 w-4" />}
+          {isSharing ? "Preparing..." : sharesFiles ? "Share Receipt" : "Download"}
+        </Button>
+        {action}
+      </div>
     )}
 
     {onSave && (

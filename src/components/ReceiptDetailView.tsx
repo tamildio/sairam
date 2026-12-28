@@ -339,42 +339,19 @@ export const ReceiptDetailView = ({
     includeEbFee: includeEbFee,
   };
 
-  return (
-    <div className="space-y-4">
-      <RentBillPreview 
-        data={billData} 
-        receivedDate={receipt.received_date}
-        paymentMode={receipt.payment_mode}
-        saved={{ units: receipt.units_consumed, ebCharges: receipt.eb_charges, total: receipt.total_amount }}
-        key={`${receipt.id}-${receipt.received_date}-${receipt.total_amount}`} // a changed bill needs a new picture
-      />
+  const isPaid = receipt.received_date && receipt.received_date !== '1970-01-01';
 
-      {/* Outside the receipt itself, so it is never part of the picture sent to the tenant. */}
-      {receipt.receipt_no && (
-        <Card className="p-4">
-          <p className="text-sm text-muted-foreground">Your note (not on the tenant's receipt)</p>
-          <p className="mt-1 font-medium whitespace-pre-wrap">{receipt.receipt_no}</p>
-        </Card>
-      )}
-      
-      <div className="flex justify-center gap-4">
-        {(!receipt.received_date || receipt.received_date === '1970-01-01') && (
-          <Button 
-            onClick={() => {
-              if (onRecordPayment) {
-                onRecordPayment(receipt.id, receipt.tenant_name, receipt.total_amount);
-              }
-            }}
-            className="flex items-center gap-2"
-          >
-            <Receipt className="h-4 w-4" />
-            Record Payment
-          </Button>
-        )}
-        
+  return (
+    <RentBillPreview
+      key={`${receipt.id}-${receipt.received_date}-${receipt.total_amount}`} // a changed bill needs a new picture
+      data={billData}
+      receivedDate={receipt.received_date}
+      paymentMode={receipt.payment_mode}
+      saved={{ units: receipt.units_consumed, ebCharges: receipt.eb_charges, total: receipt.total_amount }}
+      action={
         <AlertDialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
           <AlertDialogTrigger asChild>
-            <Button variant="destructive" className="flex items-center gap-2">
+            <Button variant="destructive">
               <Trash2 className="h-4 w-4" />
               Delete Receipt
             </Button>
@@ -396,7 +373,22 @@ export const ReceiptDetailView = ({
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
-      </div>
-    </div>
+      }
+    >
+      {receipt.receipt_no && (
+        <Card className="p-4">
+          <p className="text-sm text-muted-foreground">Your note (not on the tenant's receipt)</p>
+          <p className="mt-1 font-medium whitespace-pre-wrap">{receipt.receipt_no}</p>
+        </Card>
+      )}
+      {!isPaid && onRecordPayment && (
+        <div className="flex justify-center">
+          <Button onClick={() => onRecordPayment(receipt.id, receipt.tenant_name, receipt.total_amount)}>
+            <Receipt className="h-4 w-4" />
+            Record Payment
+          </Button>
+        </div>
+      )}
+    </RentBillPreview>
   );
 };
