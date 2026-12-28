@@ -25,7 +25,7 @@ export const save = async (fields: Record<string, unknown>, id?: string) =>
   );
 
 // Same monthly rollup rows the app writes after it saves a receipt (see createReceipt in src/lib/api.ts).
-const updateMonthTotals = async (month: string) => {
+export const updateMonthTotals = async (month: string) => {
   const rows = (await listAll(`DATETIME_FORMAT({receipt_date},'YYYY-MM')='${month}'`)) as unknown as Row[];
   const receipts = rows.filter((r) => r.record_type === "receipt");
 

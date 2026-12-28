@@ -43,8 +43,8 @@ export const monthsAgoStart = (monthsBack: number) => {
 const includedInEbUsed = (receipt: Pick<ReceiptRecord, "include_in_eb_used">) => receipt.include_in_eb_used !== false;
 
 export const fetchReceipts = async (limit?: number, tenant_name?: string) => {
-  // Advances and notes share the table but aren't bills.
-  let receipts = (await listAllReceipts()).filter((r) => !["advance", "note"].includes(r.record_type));
+  // Advances, notes and the change log share the table but aren't bills.
+  let receipts = (await listAllReceipts()).filter((r) => !["advance", "note", "change_log"].includes(r.record_type));
 
   if (tenant_name) {
     receipts = receipts.filter((r) => r.tenant_name === tenant_name);

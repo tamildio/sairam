@@ -85,7 +85,7 @@ test("without the right key nothing opens", async () => {
 test("every tool has a title, and only reading tools skip Claude's question", async () => {
   const { tools } = await (await connect()).listTools();
   assert.ok(tools.every((t) => t.title && t.description));
-  assert.deepEqual(tools.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name), ["get_overview", "find_records", "preview_bills"]);
+  assert.deepEqual(tools.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name), ["get_overview", "find_records", "preview_bills", "preview_change"]);
   assert.ok(tools.filter((t) => !t.annotations?.readOnlyHint).every((t) => t.annotations?.destructiveHint));
 });
 
@@ -145,6 +145,64 @@ test("advances and notes are kept, shown later, and not doubled", async () => {
   assert.equal(seen.notes[0].text, "பாட்டி வீட்டுக்கு ஜனவரியில வாடகை மாறும்");
   assert.deepEqual(seen.tenants[2].not_marked_paid, [{ date: "2026-11-23", total: 4515 }]);
   assert.equal(JSON.parse((await call("find_records", { types: ["advance"], tenant: "Sudhaagar" })).text).records[0].amount, 20000);
+});
+
+const change = async (input: object) => {
+  const shown = JSON.parse((await call("preview_change", input)).text);
+  return { shown, saved: await call("save_change", { ...input, check: shown.check ?? "none" }) };
+};
+const full = (over: Fields = {}) =>
+  add({ record_type: "receipt", tenant_name: "Sudhaagar", receipt_date: "2026-12-27", eb_reading_last_month: 9010, eb_reading_this_month: 9156,
+    units_consumed: 146, eb_rate_per_unit: 7, eb_charges: 1022, rent_amount: 3500, total_amount: 4522, ...over });
+
+test("a bill's date and payment can be corrected, and the old values are logged", async () => {
+  const { id } = full();
+  const { shown, saved } = await change({ id, set: { date: "2026-12-21", paid_on: "2026-12-21" } });
+  assert.deepEqual([shown.before, shown.after], [{ date: "2026-12-27", paid_on: null }, { date: "2026-12-21", paid_on: "2026-12-21" }]);
+  assert.equal(saved.error, false);
+  const bill = rows.find((r) => r.id === id)!.fields;
+  assert.deepEqual([bill.receipt_date, bill.received_date, bill.total_amount], ["2026-12-21", "2026-12-21", 4522]);
+  assert.deepEqual(JSON.parse(String(ofType("change_log")[0].fields.receipt_no)).before, { date: "2026-12-27", paid_on: null });
+});
+
+test("a corrected reading or rent carries through to the sums; a given total is kept with a warning", async () => {
+  const { id } = full();
+  assert.deepEqual((await change({ id, set: { reading: 9150 } })).shown.after, { reading: 9150, units: 140, eb: 980, total: 4480 });
+  assert.equal(ofType("eb_bill_aggregate")[0].fields.units_consumed, 140);
+  assert.equal((await change({ id, set: { rent: 3700 } })).shown.after.total, 4680);
+  const discount = await change({ id, set: { total: 4600 } });
+  assert.match(discount.shown.warnings[0], /do not add up/);
+  assert.equal((await change({ id, set: { rent: 3500 } })).shown.after.total, 4400); // the discount stays
+});
+
+test("moving a bill to another month refreshes both months", async () => {
+  const { id } = full();
+  await change({ id, set: { date: "2026-10-30" } });
+  const units = (month: string) => ofType("eb_bill_aggregate").find((r) => String(r.fields.receipt_date).startsWith(month))!.fields.units_consumed;
+  assert.deepEqual([units("2026-10"), units("2026-12")], [146, 0]);
+});
+
+test("a correction needs its own preview, and stops if the record changed since", async () => {
+  const { id, fields } = full();
+  const input = { id, set: { date: "2026-12-21" } };
+  assert.ok((await call("save_change", { ...input, check: "guess" })).error);
+  const { check } = JSON.parse((await call("preview_change", input)).text);
+  assert.ok((await call("save_change", { id, set: { date: "2026-12-22" }, check })).error);
+  fields.rent_amount = 1;
+  assert.ok((await call("save_change", { ...input, check })).error);
+  assert.equal(fields.receipt_date, "2026-12-27");
+  assert.equal(ofType("change_log").length, 0);
+});
+
+test("new records of any kind can be added; totals rows and nonsense are refused", async () => {
+  await change({ type: "eb_collection", set: { tenant: "Rajalakshmi", date: "2026-11-01", total: 153, note: "Common billing" } });
+  assert.equal(ofType("eb_collection")[0].fields.total_amount, 153);
+  const { id } = add({ record_type: "eb_used_aggregate", receipt_date: "2026-12-01" });
+  const { id: billId } = full();
+  for (const bad of [{ id, set: { units: 1 } }, { set: { units: 1 } }, { id: billId, set: {} }, { id: billId, set: { reading: 1 } },
+    { id: billId, set: { date: "2026-02-31" } }, { id: billId, set: { colour: "red" } }, { type: "receipt", set: { date: "2026-12-01" } }]) {
+    assert.ok((await call("preview_change", bad)).error, JSON.stringify(bad));
+  }
 });
 
 test("delete_note can never delete a bill", async () => {
