@@ -508,13 +508,6 @@ const Index = () => {
               </div>
             ) : (
               <div className="space-y-4">
-                {!loading && (
-                  <OutstandingCard
-                    owed={owed}
-                    onOpenBill={(id) => setParams({ tab: "receipts", receipt: id })}
-                    onReceived={handleRecordPayment}
-                  />
-                )}
                 {loading ? (
                   <Card className="p-6">
                     <div className="text-center py-8">
@@ -597,6 +590,13 @@ const Index = () => {
                   >
                     {loadingMore === "receipts" ? "Loading..." : "Show previous month"}
                   </Button>
+                )}
+                {!loading && (
+                  <OutstandingCard
+                    owed={owed}
+                    onOpenBill={(id) => setParams({ tab: "receipts", receipt: id })}
+                    onReceived={handleRecordPayment}
+                  />
                 )}
                 {!loading && (
                   <div className="text-center">
