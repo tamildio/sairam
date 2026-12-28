@@ -80,6 +80,9 @@ export const fetchLatestTenantReceipt = async (tenant_name: string) => {
   return latest ?? null;
 };
 
+// One receipt by its id, for opening one that is older than the loaded months. Null if it is gone.
+export const fetchReceiptById = (id: string) => getReceiptById(id).catch(() => null);
+
 // Everything the EB tab needs (tenant receipts, EB payments, monthly aggregates) for the
 // current calendar month and the `months - 1` before it.
 export const fetchRecentEbRecords = async (months: number) => {

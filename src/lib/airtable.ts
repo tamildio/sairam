@@ -49,10 +49,10 @@ export interface ReceiptData {
   receipt_no?: string | null;
 }
 
-// Short-lived browser cache for list reads, so reloads and tab switches don't each cost
-// Airtable API calls. Any write through this client clears it, so this device never
-// shows stale data after its own changes; changes made from another device show up
-// once the entry expires.
+// Short-lived browser cache for list reads, so tab switches and components asking for the same
+// rows don't each cost an Airtable API call. Records also change outside this app (through
+// Claude, or another device), so it is cleared by any write here and whenever the page loads
+// (below).
 const CACHE_PREFIX = "sairam:list:";
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
@@ -94,7 +94,7 @@ export const clearAppKey = () => {
 
 const inFlight = new Map<string, Promise<ReceiptRecord[]>>();
 
-export const clearListCache = () => {
+const clearListCache = () => {
   try {
     Object.keys(localStorage)
       .filter((k) => k.startsWith(CACHE_PREFIX))
@@ -103,6 +103,8 @@ export const clearListCache = () => {
     // ignore
   }
 };
+
+clearListCache(); // a refresh must always show what is saved now
 
 const request = async (
   method: "GET" | "POST" | "PATCH" | "DELETE",

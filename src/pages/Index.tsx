@@ -1,5 +1,5 @@
-import { Fragment, useState, useEffect, useMemo } from "react";
-import { useNavigate } from "react-router-dom";
+import { Fragment, useState, useEffect, useMemo, useRef } from "react";
+import { useSearchParams } from "react-router-dom";
 import { RentBillForm, BillData } from "@/components/RentBillForm";
 import { RentBillPreview } from "@/components/RentBillPreview";
 import { PaymentModal } from "@/components/PaymentModal";
@@ -24,7 +24,7 @@ import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
-import { RECENT_RECEIPT_MONTHS, fetchRecentTenantReceipts, fetchRecentEbRecords, monthsAgoStart, updateReceipt, deleteReceipt, computeEbReconciliation, computeEbRunningBalance, meterReadingsFrom, ebRoundKeyFor, ebRoundFormData, saveEbRound, monthlyMeterLog, createEbCollection, EbCollection, EbMeterReading, EbReadingChange, EbBillChange, EbRoundBill } from "@/lib/api";
+import { RECENT_RECEIPT_MONTHS, fetchRecentTenantReceipts, fetchRecentEbRecords, fetchReceiptById, monthsAgoStart, updateReceipt, deleteReceipt, computeEbReconciliation, computeEbRunningBalance, meterReadingsFrom, ebRoundKeyFor, ebRoundFormData, saveEbRound, monthlyMeterLog, createEbCollection, EbCollection, EbMeterReading, EbReadingChange, EbBillChange, EbRoundBill } from "@/lib/api";
 import { format } from "date-fns";
 
 interface ReceiptRecord {
@@ -50,12 +50,33 @@ interface ReceiptRecord {
 // The 3 fixed EB service connections for the house - not user-editable.
 const EB_CONSUMER_NUMBERS = ["09270003185", "092700031893", "09270003636"];
 
+const TABS = ["generate", "receipts", "eb"];
+const EB_MONTHS_STEP = 8; // ~4 bi-monthly reconciliation rounds
+
+// Months to load so that a round (YYYY-MM) and the month before it are both inside the window.
+const ebMonthsFor = (roundKey: string | null) => {
+  if (!roundKey) return EB_MONTHS_STEP;
+  const [year, month] = roundKey.split("-").map(Number);
+  const now = new Date();
+  return Math.max(EB_MONTHS_STEP, (now.getFullYear() - year) * 12 + now.getMonth() + 1 - month + 2);
+};
+
 const Index = () => {
+  // The open tab and page live in the link (?tab=eb&round=2027-01), so a browser refresh
+  // stays on the same screen and the phone's back button closes an opened page.
+  const [params, setParams] = useSearchParams();
+  const tab = TABS.includes(params.get("tab") ?? "") ? params.get("tab")! : "generate";
+  const openReceiptId = tab === "receipts" ? params.get("receipt") : null;
+  const showAdvances = tab === "receipts" && params.get("view") === "advances";
+  const roundParam = params.get("round") ?? "";
+  const selectedEbRoundKey = tab === "eb" && /^\d{4}-(0[1-9]|1[0-2])$/.test(roundParam) ? roundParam : null;
+  const openTab = (next: string) => setParams(next === "generate" ? {} : { tab: next }, { replace: true });
+
   const [billData, setBillData] = useState<BillData | null>(null);
   const [receiptId, setReceiptId] = useState<string | null>(null);
   const [showBill, setShowBill] = useState(false);
   const [receipts, setReceipts] = useState<ReceiptRecord[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [paymentModal, setPaymentModal] = useState<{
     isOpen: boolean;
     receiptId: string | null;
@@ -67,22 +88,22 @@ const Index = () => {
     tenantName: "",
     totalAmount: 0,
   });
-  const [selectedReceipt, setSelectedReceipt] = useState<ReceiptRecord | null>(null);
-  // Stored by key (not by object) so the detail view re-derives from fresh data after a save.
-  const [selectedEbRoundKey, setSelectedEbRoundKey] = useState<string | null>(null);
+  // An opened receipt that is older than the loaded months.
+  const [olderReceipt, setOlderReceipt] = useState<ReceiptRecord | null>(null);
   const [unmarkBill, setUnmarkBill] = useState<EbRoundBill | null>(null);
   // Only recent data is loaded up front to keep page loads fast; "load more" widens the window.
   const RECEIPTS_MONTHS_STEP = RECENT_RECEIPT_MONTHS;
-  const EB_MONTHS_STEP = 8; // ~4 bi-monthly reconciliation rounds
   const [receiptsMonths, setReceiptsMonths] = useState(RECEIPTS_MONTHS_STEP);
   const [receiptsHasMore, setReceiptsHasMore] = useState(true);
   const [receiptsVisibleMonths, setReceiptsVisibleMonths] = useState(1); // Receipts tab starts with one month
   const [ebRecords, setEbRecords] = useState<ReceiptRecord[]>([]);
-  const [ebMonths, setEbMonths] = useState(EB_MONTHS_STEP);
+  const [ebMonths, setEbMonths] = useState(() => ebMonthsFor(selectedEbRoundKey));
   const [ebHasMore, setEbHasMore] = useState(true);
-  // EB data is only fetched once the EB tab is first opened.
-  const [ebLoaded, setEbLoaded] = useState(false);
-  const [ebLoading, setEbLoading] = useState(false);
+  const [ebLoading, setEbLoading] = useState(true);
+  // Goes up after every save. Each tab fetches when it is open and has not loaded this version,
+  // so only the tab on screen costs an API call.
+  const [dataVersion, setDataVersion] = useState(0);
+  const loadedVersion = useRef({ receipts: -1, eb: -1 });
   const [loadingMore, setLoadingMore] = useState<"receipts" | "eb" | null>(null);
 
   const [deleteMeterReading, setDeleteMeterReading] = useState<EbMeterReading | null>(null);
@@ -94,8 +115,6 @@ const Index = () => {
   // Round (bill month) the Extra EB Collection form is adding to; null = closed.
   const [collectionRoundKey, setCollectionRoundKey] = useState<string | null>(null);
   const [deleteCollection, setDeleteCollection] = useState<EbCollection | null>(null);
-  const [showAdvances, setShowAdvances] = useState(false);
-  const navigate = useNavigate();
 
   // A round covers its billing month plus the month before it. The oldest loaded month
   // can't be fully reconciled (its neighbour isn't loaded), so rounds are only shown
@@ -128,6 +147,10 @@ const Index = () => {
     return receipts.filter((r) => r.record_type === "receipt" && visible.has(r.receipt_date.slice(0, 7)));
   }, [receipts, receiptMonthKeys, receiptsVisibleMonths]);
 
+  const selectedReceipt = openReceiptId
+    ? receipts.find((r) => r.id === openReceiptId) ?? (olderReceipt?.id === openReceiptId ? olderReceipt : null)
+    : null;
+
   const handleGenerate = (data: BillData, id: string) => {
     console.log("🎯 handleGenerate called with:", { data, id });
     console.log("📊 Setting state:", {
@@ -151,7 +174,7 @@ const Index = () => {
     setShowBill(false);
     setBillData(null);
     setReceiptId(null);
-    loadReceipts();
+    reloadData();
     toast.success("Receipt saved to history!");
   };
 
@@ -161,28 +184,42 @@ const Index = () => {
     setEbLoading(true);
     try {
       setEbRecords(await fetchRecentEbRecords(ebMonths));
-      setEbLoaded(true);
     } catch (error) {
+      loadedVersion.current.eb = -1; // opening the tab again retries
       toast.error("Failed to load EB data");
     } finally {
       setEbLoading(false);
     }
   };
 
-  // Reloads the Receipts tab, plus the EB tab if it has been opened.
   const loadReceipts = async () => {
     setLoading(true);
     try {
-      await Promise.all([
-        fetchRecentTenantReceipts(receiptsMonths).then(setReceipts),
-        ebLoaded ? loadEb() : Promise.resolve(),
-      ]);
+      const recent = await fetchRecentTenantReceipts(receiptsMonths);
+      setReceipts(recent);
+      if (openReceiptId && !recent.some((r) => r.id === openReceiptId)) {
+        setOlderReceipt(await fetchReceiptById(openReceiptId));
+      }
     } catch (error) {
-      // Error handled by API layer
+      loadedVersion.current.receipts = -1;
+      toast.error("Failed to load receipts");
     } finally {
       setLoading(false);
     }
   };
+
+  // Call after a save: the open tab reloads now, the other one when it is next opened.
+  const reloadData = () => setDataVersion((v) => v + 1);
+
+  const tabToLoad = tab === "eb" ? "eb" : tab === "receipts" && !showAdvances ? "receipts" : null;
+  useEffect(() => {
+    if (!tabToLoad || loadedVersion.current[tabToLoad] === dataVersion) return;
+    loadedVersion.current[tabToLoad] = dataVersion;
+    if (tabToLoad === "eb") loadEb();
+    else loadReceipts();
+    // Only the tab and the version decide when to load.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabToLoad, dataVersion]);
 
   const handleLoadMoreReceipts = async () => {
     // Older months already fetched? Just reveal the next one - no API call.
@@ -239,7 +276,7 @@ const Index = () => {
         payment_mode: paymentMode 
       });
       toast.success(`Payment recorded successfully! Mode: ${paymentMode}`);
-      loadReceipts();
+      reloadData();
     } catch (error) {
       toast.error("Failed to record payment");
     }
@@ -255,18 +292,18 @@ const Index = () => {
   };
 
   const handleReceiptClick = (receipt: ReceiptRecord) => {
-    setSelectedReceipt(receipt);
+    setParams({ tab: "receipts", receipt: receipt.id });
   };
 
   const handleBackToReceipts = () => {
-    setSelectedReceipt(null);
+    openTab("receipts");
   };
 
   const handleDeleteReceipt = async (receiptId: string) => {
     try {
       await deleteReceipt(receiptId);
       toast.success("Receipt deleted successfully!");
-      loadReceipts();
+      reloadData();
     } catch (error) {
       toast.error("Failed to delete receipt");
     }
@@ -280,7 +317,7 @@ const Index = () => {
     try {
       await deleteReceipt(unmarkBill.id);
       toast.success("Marked as not paid");
-      loadReceipts();
+      reloadData();
     } catch (error) {
       toast.error("Failed to update payment");
     } finally {
@@ -303,7 +340,7 @@ const Index = () => {
       toast.error("Failed to save meter readings - some may not have been saved, please check");
       throw error;
     } finally {
-      loadReceipts();
+      reloadData();
     }
   };
 
@@ -333,7 +370,7 @@ const Index = () => {
       toast.error("Failed to record the collection");
       throw error;
     } finally {
-      loadReceipts();
+      reloadData();
     }
   };
 
@@ -342,7 +379,7 @@ const Index = () => {
     try {
       await deleteReceipt(deleteCollection.id);
       toast.success("Collection removed");
-      loadReceipts();
+      reloadData();
     } catch (error) {
       toast.error("Failed to remove the collection");
     } finally {
@@ -358,7 +395,7 @@ const Index = () => {
       toast.error("Failed to save the EB round - some changes may not have been saved, please check");
       throw error;
     } finally {
-      loadReceipts();
+      reloadData();
     }
   };
 
@@ -367,7 +404,7 @@ const Index = () => {
     try {
       await deleteReceipt(deleteMeterReading.id);
       toast.success("Meter reading deleted");
-      loadReceipts();
+      reloadData();
     } catch (error) {
       toast.error("Failed to delete meter reading");
     } finally {
@@ -375,25 +412,14 @@ const Index = () => {
     }
   };
 
-
-
-
-
-  useEffect(() => {
-    loadReceipts();
-  }, []);
-
-
   return (
     <div className="min-h-screen bg-background">
       <div className="container max-w-[540px] mx-auto py-4 px-4">
 
         <Tabs
-          defaultValue="generate"
+          value={tab}
           className="w-full"
-          onValueChange={(tab) => {
-            if (tab === "eb" && !ebLoaded && !ebLoading) loadEb();
-          }}
+          onValueChange={openTab}
         >
           <TabsList className="grid w-full grid-cols-3 mb-6">
             <TabsTrigger value="generate">Generate Bill</TabsTrigger>
@@ -451,7 +477,7 @@ const Index = () => {
 
           <TabsContent value="receipts">
             {showAdvances ? (
-              <AdvancesView onBack={() => setShowAdvances(false)} />
+              <AdvancesView onBack={() => openTab("receipts")} />
             ) : selectedReceipt ? (
               <div className="space-y-4">
                 <div className="flex gap-2">
@@ -553,7 +579,7 @@ const Index = () => {
                 )}
                 {!loading && (
                   <div className="text-center">
-                    <Button variant="link" size="sm" onClick={() => setShowAdvances(true)}>
+                    <Button variant="link" size="sm" onClick={() => setParams({ tab: "receipts", view: "advances" })}>
                       View advances
                     </Button>
                   </div>
@@ -566,7 +592,7 @@ const Index = () => {
             {selectedEbRound ? (
               <div className="space-y-4">
                 <div className="flex gap-2">
-                  <Button onClick={() => setSelectedEbRoundKey(null)} variant="outline" className="flex-1">
+                  <Button onClick={() => openTab("eb")} variant="outline" className="flex-1">
                     <ArrowLeft className="mr-2 h-4 w-4" />
                     Back to Reconciliation
                   </Button>
@@ -836,7 +862,7 @@ const Index = () => {
                       <Card
                         key={round.periodKey}
                         className={`p-4 cursor-pointer hover:shadow-md transition-shadow ${round.isPending ? 'border-dashed' : ''}`}
-                        onClick={() => setSelectedEbRoundKey(round.periodKey)}
+                        onClick={() => setParams({ tab: "eb", round: round.periodKey })}
                       >
                         <div className="flex items-center justify-between mb-3">
                           <h4 className="font-semibold">
